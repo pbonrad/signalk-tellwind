@@ -207,6 +207,21 @@ describe('Uploader — retry and backoff', () => {
     expect(backoffDelay(20, 30_000, 1_800_000, () => 1)).toBe(1_800_000)
   })
 
+  it('the backoff timer retries even if it fires before nextAttemptAt (regression)', async () => {
+    await fill(1)
+    mock.setMode('500')
+    // Frozen wall clock: when the timer fires, now() < nextAttemptAt, exactly like a
+    // timer that fires a little early.
+    const { u } = uploader({ baseBackoffMs: 20 })
+    u.kick()
+    await u.idle()
+    mock.setMode('ok')
+    await new Promise((r) => setTimeout(r, 150))
+    await u.idle()
+    await u.stop()
+    expect(await queue.count()).toBe(0)
+  })
+
   it('retries by itself on a timer and recovers from a flaky server', async () => {
     await fill(4)
     mock.setMode('flaky') // every other request fails

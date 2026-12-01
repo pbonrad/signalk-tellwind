@@ -37,7 +37,8 @@ reply — use it to test idempotent resends.
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
 | `src/uploader.ts` | payload, gzip, response classification, backoff, 401 latch |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader |
-| `src/plugin.ts` | lifecycle, status messages |
+| `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |
+| `src/plugin.ts` | lifecycle, wiring, status refresh (deduplicated) |
 | `openapi/ingest.yaml` | upload contract (source of truth for the server) |
 
 The sampler is isolated on purpose: a future avg/min/max sampler replaces it without
@@ -79,6 +80,17 @@ Battery ids come from the `batteryIds` setting; an empty list means all batterie
 - Uploader: `kick()` is cheap and respects the backoff window; `stop()` aborts in-flight
   requests. Per-request timeout 60 s. URLs in logs go through `redactUrl()`.
 - Node 18 floor: no `AbortSignal.any` (combine signals by hand).
+- The backoff timer clears `nextAttemptAt` before `kick()`: timers can fire ~1 ms early and
+  the retry would otherwise be swallowed (regression test exists).
+- Scheduler: chained `setTimeout`, aligned to wall-clock interval boundaries; record `ts` =
+  nearest boundary (e.g. 10:05:00.000Z). Kicks the uploader at start for old backlog.
+- `start()` is sync; queue init is async, guarded by a per-run `stopped` flag so a quick
+  `stop()` leaves nothing running. `stop()` returns a Promise and awaits everything.
+- `createPlugin(app, hooks)` — `hooks` (interval, alignment, backoff, clock floor) are for
+  tests only; Signal K passes just `app`.
+- Status priority: 401/403 → `setPluginError`; queue write failure → `setPluginError`;
+  otherwise one `setPluginStatus` line (snapshot · upload · waiting · warnings, incl. GPS clock
+  skew > 5 min).
 
 ## Hard constraints
 - Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local

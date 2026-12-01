@@ -1,9 +1,23 @@
-import { describe, expect, it } from 'vitest'
-import { createPlugin } from '../src/plugin'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULTS, parseConfig, schema } from '../src/config'
-import { createFakeApp } from './helpers/fakeApp'
+import { createPlugin } from '../src/plugin'
+import { createFakeApp, type FakeApp } from './helpers/fakeApp'
+import { type MockIngestServer, startMockIngestServer } from './mock/mockIngestServer'
 
-describe('plugin skeleton', () => {
+const API_KEY = 'tw_e2e_secret_key'
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function until(cond: () => boolean | Promise<boolean>, timeoutMs = 3000): Promise<void> {
+  const end = Date.now() + timeoutMs
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error('condition not met in time')
+    await sleep(10)
+  }
+}
+
+describe('plugin metadata', () => {
   it('exposes id, name, description and schema', () => {
     const { app } = createFakeApp()
     const plugin = createPlugin(app)
@@ -24,22 +38,22 @@ describe('plugin skeleton', () => {
     ])
   })
 
-  it('reports an error and does not run without serverUrl/apiKey', () => {
+  it('reports an error and does not run without serverUrl/apiKey', async () => {
     const fake = createFakeApp()
     const plugin = createPlugin(fake.app)
     plugin.start({}, () => {})
     expect(fake.errors[0]).toMatch(/Server URL is not set/)
     expect(fake.errors[0]).toMatch(/API key is not set/)
-    plugin.stop()
+    expect(fake.activeSubscriptions()).toBe(0)
+    await plugin.stop()
   })
 
-  it('starts with a valid config and never leaks the API key into status', () => {
-    const fake = createFakeApp()
+  it('reports an error when the vessel has no id', async () => {
+    const fake = createFakeApp({ selfId: undefined })
     const plugin = createPlugin(fake.app)
-    plugin.start({ serverUrl: 'https://example.com', apiKey: 'secret-key-123' }, () => {})
-    expect(fake.errors).toEqual([])
-    expect(fake.statuses.join(' ')).not.toContain('secret-key-123')
-    plugin.stop()
+    plugin.start({ serverUrl: 'https://x.test', apiKey: 'k' }, () => {})
+    expect(fake.lastError()).toMatch(/vessel id not set/)
+    await plugin.stop()
   })
 })
 
@@ -47,11 +61,7 @@ describe('parseConfig', () => {
   it('applies defaults', () => {
     const { config, errors } = parseConfig({ serverUrl: 'https://x.test/', apiKey: 'k' })
     expect(errors).toEqual([])
-    expect(config).toEqual({
-      serverUrl: 'https://x.test',
-      apiKey: 'k',
-      ...DEFAULTS,
-    })
+    expect(config).toEqual({ serverUrl: 'https://x.test', apiKey: 'k', ...DEFAULTS })
   })
 
   it('clamps numbers and ignores junk', () => {
@@ -83,5 +93,155 @@ describe('parseConfig', () => {
     for (const raw of [null, undefined, 42, 'str', [], { serverUrl: 5 }]) {
       expect(() => parseConfig(raw)).not.toThrow()
     }
+  })
+})
+
+describe('plugin end-to-end (fake Signal K + mock server)', () => {
+  let mock: MockIngestServer
+  let fake: FakeApp
+
+  beforeEach(async () => {
+    mock = await startMockIngestServer({ apiKey: API_KEY })
+    fake = createFakeApp()
+  })
+  afterEach(async () => {
+    await mock.close()
+    fs.rmSync(fake.dataDir, { recursive: true, force: true })
+  })
+
+  const config = (over: object = {}) => ({ serverUrl: mock.url, apiKey: API_KEY, ...over })
+  const queueFiles = () => {
+    const dir = path.join(fake.dataDir, 'queue')
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')) : []
+  }
+
+  function boatData() {
+    fake.emit([
+      { path: 'navigation.speedOverGround', value: 3.12 },
+      { path: 'environment.wind.speedTrue', value: 5.9 },
+      { path: 'navigation.attitude', value: { roll: 0.21, pitch: -0.02, yaw: 0 } },
+      { path: 'navigation.position', value: { latitude: 54.3233, longitude: 10.1394 } },
+      { path: 'electrical.batteries.house.voltage', value: 12.84 },
+    ])
+  }
+
+  it('offline → backlog → online → everything uploaded, no duplicates', async () => {
+    mock.setMode('503') // server unreachable / failing
+    const plugin = createPlugin(fake.app, { intervalMs: 30, align: false, baseBackoffMs: 20 })
+    plugin.start(config(), () => {})
+    expect(fake.activeSubscriptions()).toBe(1)
+    boatData()
+
+    await until(() => queueFiles().length >= 3)
+    expect(mock.records.size).toBe(0)
+    expect(fake.lastStatus()).toMatch(/Upload failing: HTTP 503/)
+    expect(fake.lastStatus()).toMatch(/records waiting/)
+
+    mock.setMode('ok')
+    await until(() => queueFiles().length === 0 && mock.records.size >= 3)
+    // Status refresh is async and suppressed after stop(); wait for it first.
+    await until(() => /Uploaded/.test(fake.lastStatus() ?? ''))
+    await plugin.stop()
+
+    const stored = [...mock.records.values()]
+    expect(new Set(stored.map((r) => r.ts)).size).toBe(stored.length)
+    expect(stored[0]!.boatId).toBe('urn:mrn:signalk:uuid:00000000-0000-4000-8000-000000000000')
+    expect(stored[0]!.values).toMatchObject({
+      'navigation.speedOverGround': 3.12,
+      'environment.wind.speedTrue': 5.9,
+      'navigation.attitude.roll': 0.21,
+      'navigation.attitude.pitch': -0.02,
+      'navigation.position': { latitude: 54.3233, longitude: 10.1394 },
+      'electrical.batteries.house.voltage': 12.84,
+      'navigation.headingTrue': null,
+    })
+    expect(fake.lastStatus()).toMatch(/Uploaded/)
+    expect([...fake.statuses, ...fake.errors, ...fake.logs].join('\n')).not.toContain(API_KEY)
+  })
+
+  it('stop() unsubscribes, stops timers and uploads', async () => {
+    const plugin = createPlugin(fake.app, { intervalMs: 20, align: false })
+    plugin.start(config(), () => {})
+    await until(() => mock.records.size >= 2)
+    await plugin.stop()
+    expect(fake.activeSubscriptions()).toBe(0)
+
+    const files = queueFiles().length
+    const requests = mock.requests.length
+    const statuses = fake.statuses.length
+    await sleep(100)
+    expect(queueFiles().length).toBe(files)
+    expect(mock.requests.length).toBe(requests)
+    expect(fake.statuses.length).toBe(statuses)
+  })
+
+  it('stop() right after start() leaves nothing running', async () => {
+    const plugin = createPlugin(fake.app, { intervalMs: 10, align: false })
+    plugin.start(config(), () => {})
+    await plugin.stop()
+    await sleep(60)
+    expect(queueFiles()).toEqual([])
+    expect(mock.requests).toHaveLength(0)
+    expect(fake.activeSubscriptions()).toBe(0)
+  })
+
+  it('a restart picks up records left from the previous run', async () => {
+    mock.setMode('500')
+    const p1 = createPlugin(fake.app, { intervalMs: 20, align: false })
+    p1.start(config(), () => {})
+    await until(() => queueFiles().length >= 2)
+    await p1.stop()
+    const left = queueFiles().length
+
+    mock.setMode('ok')
+    const p2 = createPlugin(fake.app, { intervalMs: 60_000, align: false })
+    p2.start(config(), () => {})
+    await until(() => mock.records.size === left)
+    await p2.stop()
+    expect(queueFiles()).toEqual([])
+  })
+
+  it('401: shows an error, keeps queuing, never leaks the key', async () => {
+    mock.setMode('401')
+    const plugin = createPlugin(fake.app, { intervalMs: 20, align: false, baseBackoffMs: 10 })
+    plugin.start(config(), () => {})
+    await until(() => (fake.lastError() ?? '').includes('API key'))
+    await until(() => queueFiles().length >= 3)
+    await plugin.stop()
+    expect(fake.lastError()).toMatch(/^Server rejected API key \(401\) — update the key in plugin config/)
+    expect(mock.requests).toHaveLength(1) // not retried
+    expect([...fake.statuses, ...fake.errors, ...fake.logs].join('\n')).not.toContain(API_KEY)
+  })
+
+  it('waits for a valid clock, then starts on GPS time', async () => {
+    const plugin = createPlugin(fake.app, {
+      intervalMs: 20,
+      align: false,
+      clockFloor: new Date(Date.now() + 365 * 86_400_000), // system clock "too early"
+    })
+    plugin.start(config(), () => {})
+    await until(() => (fake.lastStatus() ?? '').startsWith('Waiting for valid clock'))
+    await sleep(60)
+    expect(queueFiles()).toEqual([])
+
+    fake.emit([{ path: 'navigation.datetime', value: new Date(Date.now() + 366 * 86_400_000).toISOString() }])
+    await until(() => mock.records.size >= 1)
+    await plugin.stop()
+    expect(fake.statuses.join('\n')).toMatch(/system clock differs from GPS/)
+  })
+
+  it('uses only configured battery ids', async () => {
+    const plugin = createPlugin(fake.app, { intervalMs: 20, align: false })
+    plugin.start(config({ batteryIds: ['house'] }), () => {})
+    expect(fake.subscriptions[0]!.subscribe.map((s) => s.path)).toContain('electrical.batteries.house.voltage')
+    fake.emit([
+      { path: 'electrical.batteries.house.voltage', value: 12.8 },
+      { path: 'electrical.batteries.starter.voltage', value: 12.6 },
+    ])
+    await until(() => mock.records.size >= 1)
+    await plugin.stop()
+    const values = [...mock.records.values()][0]!.values
+    expect(values['electrical.batteries.house.voltage']).toBe(12.8)
+    expect(values).not.toHaveProperty('electrical.batteries.starter.voltage')
   })
 })

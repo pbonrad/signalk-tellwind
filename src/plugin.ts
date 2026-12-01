@@ -1,14 +1,56 @@
-import type { Plugin, ServerAPI } from '@signalk/server-api'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
+import { ClockGate, loadBuildFloor } from './clock'
 import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema } from './config'
+import { FileQueue } from './queue'
+import { SnapshotSampler } from './sampler'
+import { Scheduler, type TickResult } from './scheduler'
+import { formatStatus } from './status'
+import { subscribe } from './subscription'
+import { Uploader } from './uploader'
 
 export const PLUGIN_ID = 'signalk-tellwind'
 export const PLUGIN_NAME = 'Tellwind Logger'
+
+/** Internal overrides for tests; Signal K never passes these. */
+export interface PluginTestHooks {
+  intervalMs?: number
+  align?: boolean
+  baseBackoffMs?: number
+  clockFloor?: Date
+}
+
+function packageVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { version?: string }
+    return pkg.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+function errMessage(err: unknown): string {
+  const e = err as NodeJS.ErrnoException
+  return e?.code ? `${e.code}` : String((err as Error)?.message ?? err)
+}
+
+/** Everything belonging to one start()…stop() cycle. */
+interface Run {
+  stopped: boolean
+  unsubscribes: Unsubscribes
+  scheduler?: Scheduler
+  uploader?: Uploader
+  ready: Promise<void>
+}
 
 /**
  * Signal K plugin factory. Signal K calls this with the server API and expects
  * a Plugin object back.
  */
-export function createPlugin(app: ServerAPI): Plugin {
+export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugin {
+  let run: Run | null = null
+
   const plugin: Plugin = {
     id: PLUGIN_ID,
     name: PLUGIN_NAME,
@@ -17,18 +59,144 @@ export function createPlugin(app: ServerAPI): Plugin {
     uiSchema: () => uiSchema,
 
     start(rawConfig: object) {
-      const { errors, warnings } = parseConfig(rawConfig)
+      const { config, errors, warnings } = parseConfig(rawConfig)
       if (errors.length > 0) {
         app.setPluginError(`Not running: ${errors.join('; ')}`)
         return
       }
-      // Phase 0: sampling, queue and upload are wired in later phases.
-      const note = warnings.length > 0 ? ` (warning: ${warnings.join('; ')})` : ''
-      app.setPluginStatus(`Started${note}`)
+      const boatId = typeof app.selfId === 'string' ? app.selfId : ''
+      if (!boatId) {
+        app.setPluginError('Not running: vessel id not set (Server → Settings → Vessel: MMSI or UUID)')
+        return
+      }
+
+      const current: Run = { stopped: false, unsubscribes: [], ready: Promise.resolve() }
+      run = current
+
+      const sampler = new SnapshotSampler({ stalenessMs: config.stalenessSeconds * 1000, batteryIds: config.batteryIds })
+      const clock = new ClockGate(hooks.clockFloor ?? loadBuildFloor())
+      const queue = new FileQueue(path.join(app.getDataDirPath(), 'queue'), { maxRecords: config.maxQueuedRecords })
+
+      // --- status -----------------------------------------------------------
+      let lastSnapshotAt: number | null = null
+      let waitingForClock = false
+      let dropped = 0
+      let queueError: string | null = null
+      let refreshing = false
+      let refreshAgain = false
+      let lastShown = ''
+      const refreshStatus = async (): Promise<void> => {
+        if (refreshing) {
+          refreshAgain = true
+          return
+        }
+        refreshing = true
+        try {
+          do {
+            refreshAgain = false
+            const pending = await queue.count().catch(() => 0)
+            if (current.stopped) return
+            const msg = formatStatus({
+              uploader: uploader.state,
+              pending,
+              waitingForClock,
+              lastSnapshotAt,
+              clockSkewMs: clock.state(Date.now()).skewMs,
+              dropped,
+              queueError,
+              configWarnings: warnings,
+            })
+            const key = `${msg.level}:${msg.message}`
+            if (key !== lastShown) {
+              lastShown = key
+              if (msg.level === 'error') app.setPluginError(msg.message)
+              else app.setPluginStatus(msg.message)
+            }
+          } while (refreshAgain)
+        } finally {
+          refreshing = false
+        }
+      }
+
+      const uploader = new Uploader({
+        serverUrl: config.serverUrl,
+        apiKey: config.apiKey,
+        boatId,
+        schemaVersion: sampler.schemaVersion,
+        batchSize: config.batchSize,
+        gzip: config.gzip,
+        queue,
+        userAgent: `${PLUGIN_ID}/${packageVersion()}`,
+        ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}),
+        log: (m) => app.debug(m),
+        onChange: () => void refreshStatus(),
+      })
+      current.uploader = uploader
+
+      const onTick = (r: TickResult) => {
+        waitingForClock = r.kind === 'waitingForClock'
+        if (r.kind === 'snapshot') {
+          lastSnapshotAt = Date.parse(r.ts)
+          dropped += r.dropped
+          queueError = null
+          app.debug(`snapshot ${r.ts} queued${r.dropped ? `, dropped ${r.dropped} oldest` : ''}`)
+        } else if (r.kind === 'error') {
+          queueError = errMessage(r.error)
+          app.error(`Tellwind: snapshot failed: ${queueError}`)
+        }
+        void refreshStatus()
+      }
+
+      subscribe(app, current.unsubscribes, {
+        sampler,
+        clock,
+        batteryIds: config.batteryIds,
+        monoNow: () => performance.now(),
+        wallNow: Date.now,
+        onError: (err) => app.debug(`subscription error: ${errMessage(err)}`),
+      })
+
+      // Queue init is async; start() must return synchronously. If stop() comes
+      // first, nothing is started.
+      current.ready = queue
+        .init()
+        .then(() => {
+          if (current.stopped) return
+          const scheduler = new Scheduler({
+            sampler,
+            clock,
+            queue,
+            uploader,
+            intervalMs: hooks.intervalMs ?? config.intervalMinutes * 60_000,
+            align: hooks.align ?? true,
+            onTick,
+          })
+          current.scheduler = scheduler
+          scheduler.start()
+          void refreshStatus()
+        })
+        .catch((err) => {
+          if (current.stopped) return
+          app.setPluginError(`Cannot open local queue in ${app.getDataDirPath()}: ${errMessage(err)}`)
+        })
     },
 
-    stop() {
-      // Nothing to clean up yet.
+    async stop() {
+      const current = run
+      run = null
+      if (!current) return
+      current.stopped = true
+      current.unsubscribes.forEach((u) => {
+        try {
+          u()
+        } catch {
+          // ignore
+        }
+      })
+      current.unsubscribes.length = 0
+      await current.ready
+      await current.scheduler?.stop()
+      await current.uploader?.stop()
     },
   }
   return plugin

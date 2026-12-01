@@ -266,6 +266,9 @@ export class Uploader {
     if (!this.stopped) {
       this.timer = setTimeout(() => {
         this.timer = null
+        // Timers can fire a millisecond early; this is the retry we scheduled,
+        // so it must not be swallowed by the backoff-window check in kick().
+        this.s.nextAttemptAt = null
         this.kick()
       }, delay)
       this.timer.unref?.()
