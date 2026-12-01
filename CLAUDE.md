@@ -69,6 +69,9 @@ touching queue, uploader, or the contract envelope (bump `schemaVersion`).
 Battery ids come from the `batteryIds` setting; an empty list means all batteries found.
 
 ## Upload contract (see `openapi/ingest.yaml`)
+The server lives in a separate repo, `../tellwind-server`, which keeps a copy in
+`contract/ingest.yaml`. Any contract change must be made in both (and is a server change too).
+
 `POST {serverUrl}/api/v1/ingest`, `Authorization: Bearer <apiKey>`, optional
 `Content-Encoding: gzip`. Body `{ schemaVersion: 1, boatId, sentAt, records: [{ ts, values }] }`.
 - `boatId` = `app.selfId` as is (UUID or MMSI URN).
