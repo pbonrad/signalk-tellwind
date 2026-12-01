@@ -1,0 +1,35 @@
+{
+  "name": "signalk-tellwind",
+  "version": "0.1.0",
+  "description": "Boat-side logger for Tellwind (follow the boat). Records a snapshot of navigation, wind, depth, attitude and battery data every few minutes and uploads it to your Tellwind server. Works offline and catches up when a connection is available.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist/",
+    "openapi/",
+    "README.md"
+  ],
+  "keywords": [
+    "signalk-node-server-plugin",
+    "signalk-category-cloud",
+    "signalk-category-utility",
+    "tellwind"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepare": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@signalk/server-api": "2.37.0",
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

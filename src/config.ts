@@ -1,0 +1,180 @@
+/**
+ * Plugin configuration: JSON Schema for the Signal K admin UI, defaults,
+ * and a tolerant parser that never throws.
+ */
+
+export interface PluginConfig {
+  serverUrl: string
+  apiKey: string
+  intervalMinutes: number
+  batteryIds: string[]
+  stalenessSeconds: number
+  batchSize: number
+  maxQueuedRecords: number
+  gzip: boolean
+}
+
+export const DEFAULTS = {
+  intervalMinutes: 5,
+  batteryIds: [] as string[],
+  stalenessSeconds: 60,
+  batchSize: 100,
+  maxQueuedRecords: 20000,
+  gzip: true,
+} as const
+
+export const PLUGIN_DESCRIPTION =
+  'Boat-side logger for Tellwind (follow the boat). Records a snapshot of navigation, ' +
+  'wind, depth, attitude and battery data every few minutes and uploads it to your ' +
+  'Tellwind server. Works offline and catches up when a connection is available.'
+
+const SCHEMA_DESCRIPTION = [
+  'Every Interval minutes this plugin records one snapshot of the current values below and stores it on this device. ' +
+    'When the server can be reached, stored snapshots are uploaded and then deleted locally. ' +
+    'Without a connection, snapshots are kept (up to Max stored records) and uploaded later.',
+  'Recorded data: speed (SOG, STW), depth (below surface, below transducer), heading (true, magnetic), COG, position, ' +
+    'wind (AWA, AWS, TWA, TWS, TWD), heel and pitch, and battery voltage, current and state of charge.',
+  'Requirements: true wind (TWA/TWS/TWD) and depth below surface are usually calculated values. Install and configure ' +
+    'a plugin such as signalk-derived-data, or these values will be empty.',
+  'Status: the plugin status line shows the last snapshot, the last upload and how many records are waiting. ' +
+    'If the server rejects the API key, uploads stop and an error is shown until you correct the key and save.',
+].join('\n\n')
+
+export const schema = {
+  type: 'object',
+  title: 'Tellwind Logger',
+  description: SCHEMA_DESCRIPTION,
+  required: ['serverUrl', 'apiKey'],
+  properties: {
+    serverUrl: {
+      type: 'string',
+      title: 'Server URL',
+      description:
+        'Base address of your Tellwind server, e.g. https://tellwind.example.com. Must use https.',
+    },
+    apiKey: {
+      type: 'string',
+      title: 'API key',
+      description:
+        'The key issued by your Tellwind server for this boat. It is sent with every upload and never written to logs. ' +
+        'Note: Signal K stores plugin settings unencrypted on this device.',
+    },
+    intervalMinutes: {
+      type: 'number',
+      title: 'Interval (minutes)',
+      description: 'How often a snapshot is taken. Default 5 (about 290 records per day).',
+      default: DEFAULTS.intervalMinutes,
+      minimum: 1,
+      maximum: 1440,
+    },
+    batteryIds: {
+      type: 'array',
+      title: 'Battery IDs',
+      description:
+        'Battery ids to record, as they appear under electrical.batteries in the Data Browser (e.g. house, starter, 0). ' +
+        'Leave empty to record every battery found.',
+      items: { type: 'string', title: 'Battery id' },
+      default: [],
+    },
+    stalenessSeconds: {
+      type: 'number',
+      title: 'Staleness limit (seconds)',
+      description:
+        'A value not updated within this time is recorded as empty rather than repeating an old reading, ' +
+        'e.g. when an instrument is switched off. Default 60.',
+      default: DEFAULTS.stalenessSeconds,
+      minimum: 1,
+      maximum: 86400,
+    },
+    batchSize: {
+      type: 'number',
+      title: 'Upload batch size',
+      description:
+        'Maximum records per upload request. Only matters when catching up after time offline. ' +
+        'Lower it (25–50) for very weak connections. Default 100.',
+      default: DEFAULTS.batchSize,
+      minimum: 1,
+      maximum: 1000,
+    },
+    maxQueuedRecords: {
+      type: 'number',
+      title: 'Max stored records',
+      description:
+        'Upper limit for records kept on this device while offline. When it is reached, the oldest records are deleted. ' +
+        'Default 20000 (about 70 days at a 5-minute interval, roughly 20 MB).',
+      default: DEFAULTS.maxQueuedRecords,
+      minimum: 10,
+      maximum: 1000000,
+    },
+    gzip: {
+      type: 'boolean',
+      title: 'Compress uploads (gzip)',
+      description:
+        'Reduces upload size considerably. Turn off only if your server does not support it. Default on.',
+      default: DEFAULTS.gzip,
+    },
+  },
+} as const
+
+export const uiSchema = {
+  apiKey: { 'ui:widget': 'password' },
+}
+
+export interface ParsedConfig {
+  config: PluginConfig
+  /** Problems that prevent the plugin from running. */
+  errors: string[]
+  /** Problems the plugin can run with, but the user should know about. */
+  warnings: string[]
+}
+
+function num(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+/** Parse the raw settings object from Signal K. Never throws. */
+export function parseConfig(raw: unknown): ParsedConfig {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const errors: string[] = []
+  const warnings: string[] = []
+
+  const serverUrl = typeof r.serverUrl === 'string' ? r.serverUrl.trim().replace(/\/+$/, '') : ''
+  if (!serverUrl) {
+    errors.push('Server URL is not set')
+  } else {
+    try {
+      const u = new URL(serverUrl)
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+        errors.push('Server URL must start with https://')
+      } else if (u.protocol === 'http:') {
+        warnings.push('Server URL is not https; the API key is sent unencrypted')
+      }
+    } catch {
+      errors.push('Server URL is not a valid URL')
+    }
+  }
+
+  const apiKey = typeof r.apiKey === 'string' ? r.apiKey.trim() : ''
+  if (!apiKey) errors.push('API key is not set')
+
+  const batteryIds = Array.isArray(r.batteryIds)
+    ? [...new Set(r.batteryIds.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean))]
+    : []
+
+  return {
+    config: {
+      serverUrl,
+      apiKey,
+      intervalMinutes: num(r.intervalMinutes, DEFAULTS.intervalMinutes, 1, 1440),
+      batteryIds,
+      stalenessSeconds: num(r.stalenessSeconds, DEFAULTS.stalenessSeconds, 1, 86400),
+      batchSize: Math.floor(num(r.batchSize, DEFAULTS.batchSize, 1, 1000)),
+      maxQueuedRecords: Math.floor(num(r.maxQueuedRecords, DEFAULTS.maxQueuedRecords, 10, 1000000)),
+      gzip: typeof r.gzip === 'boolean' ? r.gzip : DEFAULTS.gzip,
+    },
+    errors,
+    warnings,
+  }
+}

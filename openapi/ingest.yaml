@@ -1,0 +1,228 @@
+openapi: 3.1.0
+info:
+  title: Tellwind Ingest API
+  version: 1.0.0
+  summary: Upload endpoint for the Tellwind Logger Signal K plugin.
+  description: |
+    The boat-side plugin (Tellwind Logger, `signalk-tellwind`) takes a snapshot of
+    selected Signal K values at a fixed interval, queues it locally, and uploads
+    queued records in batches whenever the server is reachable.
+
+    ## Idempotency
+    A record is uniquely identified by **(boatId, ts)**. The server MUST store each
+    pair at most once (e.g. a `UNIQUE (boat_id, ts)` constraint with
+    insert-or-ignore). Re-sending a batch, or part of one, must succeed (200) and
+    count the already-known records as `duplicates`. The client re-sends whenever
+    it did not see a 2xx response, so duplicates are expected and normal.
+
+    ## Units
+    All values are raw Signal K SI units: m/s, radians, metres, volts, amperes,
+    ratio 0–1. Position is in decimal degrees (WGS84). Conversion happens in the UI.
+    `null` means the value was missing or stale at snapshot time.
+
+    ## Client retry behaviour (informative)
+    | Response | Client behaviour |
+    |---|---|
+    | 2xx | Records deleted locally. |
+    | 401 / 403 | Uploads stop; plugin shows an error until the key is changed. |
+    | 413 | Batch size halved and retried. |
+    | 400 / 422 | Retried with backoff a few times, then the batch is set aside as rejected. |
+    | 429 / 5xx / network | Exponential backoff with jitter (30 s → 30 min), honours `Retry-After`. |
+
+    ## Versioning
+    `schemaVersion` describes the record format. v1 = instantaneous snapshot values.
+    A future version may carry aggregates (avg/min/max); servers should reject
+    unknown versions with 422 rather than guess.
+servers:
+  - url: https://tellwind.example.com
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/ingest:
+    post:
+      operationId: ingest
+      summary: Upload a batch of snapshot records
+      parameters:
+        - name: Content-Encoding
+          in: header
+          required: false
+          description: Request bodies may be gzip-compressed. Servers MUST accept both.
+          schema:
+            type: string
+            enum: [gzip, identity]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestRequest'
+            example:
+              schemaVersion: 1
+              boatId: urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d
+              sentAt: '2026-12-01T10:05:02.311Z'
+              records:
+                - ts: '2026-12-01T10:00:00.000Z'
+                  values:
+                    navigation.speedOverGround: 3.12
+                    navigation.speedThroughWater: 3.01
+                    environment.depth.belowSurface: 12.4
+                    environment.depth.belowTransducer: 11.9
+                    navigation.headingTrue: 1.571
+                    navigation.headingMagnetic: 1.623
+                    navigation.courseOverGroundTrue: 1.588
+                    navigation.position: { latitude: 54.3233, longitude: 10.1394 }
+                    environment.wind.angleApparent: -0.785
+                    environment.wind.angleTrueWater: -1.134
+                    environment.wind.directionTrue: 4.712
+                    environment.wind.speedApparent: 7.8
+                    environment.wind.speedTrue: 5.9
+                    navigation.attitude.roll: 0.21
+                    navigation.attitude.pitch: -0.02
+                    electrical.batteries.house.voltage: 12.84
+                    electrical.batteries.house.current: -4.2
+                    electrical.batteries.house.capacity.stateOfCharge: 0.87
+                    electrical.batteries.starter.voltage: 12.71
+                    electrical.batteries.starter.current: null
+                    electrical.batteries.starter.capacity.stateOfCharge: null
+      responses:
+        '200':
+          description: Batch processed. Every record is now stored (new or duplicate).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResponse'
+              example: { accepted: 1, duplicates: 0 }
+        '400':
+          description: Malformed request (invalid JSON, bad gzip).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid API key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Key is valid but not allowed to write for this boatId.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Request body too large; client halves its batch size.
+        '422':
+          description: Well-formed JSON that fails validation (e.g. unknown schemaVersion).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Rate limited.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema: { type: integer }
+        '500':
+          description: Server error; client retries later.
+        '503':
+          description: Temporarily unavailable; client retries later.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema: { type: integer }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 'API key issued per boat, sent as `Authorization: Bearer <apiKey>`.'
+  schemas:
+    IngestRequest:
+      type: object
+      required: [schemaVersion, boatId, sentAt, records]
+      additionalProperties: false
+      properties:
+        schemaVersion:
+          type: integer
+          const: 1
+        boatId:
+          type: string
+          minLength: 1
+          description: |
+            Signal K self id of the vessel, as configured on the boat's server:
+            either `urn:mrn:signalk:uuid:<uuid>` or `urn:mrn:imo:mmsi:<mmsi>`.
+            Treated as an opaque string.
+        sentAt:
+          type: string
+          format: date-time
+          description: Client clock at send time (UTC). Lets the server detect clock skew.
+        records:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/Record'
+    Record:
+      type: object
+      required: [ts, values]
+      additionalProperties: false
+      properties:
+        ts:
+          type: string
+          format: date-time
+          description: UTC time of the snapshot, ISO 8601 with milliseconds. Unique per boatId.
+        values:
+          type: object
+          description: |
+            Keyed by Signal K path. Known keys in schemaVersion 1:
+
+            | Key | Unit |
+            |---|---|
+            | navigation.speedOverGround | m/s |
+            | navigation.speedThroughWater | m/s |
+            | environment.depth.belowSurface | m |
+            | environment.depth.belowTransducer | m |
+            | navigation.headingTrue | rad |
+            | navigation.headingMagnetic | rad |
+            | navigation.courseOverGroundTrue | rad |
+            | navigation.position | Position object |
+            | environment.wind.angleApparent | rad |
+            | environment.wind.angleTrueWater | rad |
+            | environment.wind.directionTrue | rad |
+            | environment.wind.speedApparent | m/s |
+            | environment.wind.speedTrue | m/s |
+            | navigation.attitude.roll | rad |
+            | navigation.attitude.pitch | rad |
+            | electrical.batteries.{id}.voltage | V |
+            | electrical.batteries.{id}.current | A |
+            | electrical.batteries.{id}.capacity.stateOfCharge | ratio 0–1 |
+
+            Servers should store unknown keys rather than reject them, so the
+            plugin can add paths without a server release.
+          additionalProperties:
+            oneOf:
+              - type: number
+              - type: 'null'
+              - $ref: '#/components/schemas/Position'
+    Position:
+      type: object
+      required: [latitude, longitude]
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+    IngestResponse:
+      type: object
+      required: [accepted, duplicates]
+      properties:
+        accepted:
+          type: integer
+          minimum: 0
+          description: Records newly stored.
+        duplicates:
+          type: integer
+          minimum: 0
+          description: Records already stored earlier (same boatId + ts).
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        message: { type: string }

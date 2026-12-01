@@ -1,0 +1,91 @@
+# signalk-tellwind — Tellwind Logger
+
+Boat-side Signal K server plugin for **Tellwind: follow the boat**. Every N minutes it
+takes one snapshot of selected self-vessel values, queues it on local disk, and uploads
+queued records over HTTPS when the server is reachable, deleting them after a 2xx.
+
+## Stack
+- TypeScript → CommonJS in `dist/` (`tsc`). Node ≥ 18 (uses global `fetch`, `zlib`).
+- **Zero runtime dependencies.** `@signalk/server-api` is dev-only and imported with
+  `import type` only. No native modules (must run on Raspberry Pi 5 and Victron Cerbo GX
+  / Venus OS Large).
+- Tests: vitest. Fake `ServerAPI` in `test/helpers/fakeApp.ts`.
+- Entry: `src/index.ts` (`export =` the factory) → `src/plugin.ts` (`createPlugin`).
+
+## Commands
+```sh
+npm install
+npm run build        # tsc → dist/
+npm run typecheck    # src + tests
+npm test             # vitest run
+```
+
+## Module layout (target)
+| File | Role |
+|---|---|
+| `src/config.ts` | JSON Schema, defaults, `parseConfig` (never throws) |
+| `src/paths.ts` | path table: key, Signal K path, extractor |
+| `src/sampler.ts` | `Sampler` interface + `SnapshotSampler` (latest-value cache, staleness, clock gate) |
+| `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
+| `src/uploader.ts` | payload, gzip, response classification, backoff, 401 latch |
+| `src/scheduler.ts` | interval: sample → enqueue → kick uploader |
+| `src/plugin.ts` | lifecycle, status messages |
+| `openapi/ingest.yaml` | upload contract (source of truth for the server) |
+
+The sampler is isolated on purpose: a future avg/min/max sampler replaces it without
+touching queue, uploader, or the contract envelope (bump `schemaVersion`).
+
+## Recorded paths (raw SI units)
+| Record key | Signal K source | Unit |
+|---|---|---|
+| navigation.speedOverGround | same | m/s |
+| navigation.speedThroughWater | same | m/s |
+| environment.depth.belowSurface | same (needs derived-data) | m |
+| environment.depth.belowTransducer | same (raw backup) | m |
+| navigation.headingTrue | same | rad |
+| navigation.headingMagnetic | same | rad |
+| navigation.courseOverGroundTrue | same | rad |
+| navigation.position | same, `{latitude, longitude}` | deg |
+| environment.wind.angleApparent (AWA) | same | rad |
+| environment.wind.angleTrueWater (TWA) | same | rad |
+| environment.wind.directionTrue (TWD) | same | rad |
+| environment.wind.speedApparent (AWS) | same | m/s |
+| environment.wind.speedTrue (TWS) | same — *not* `speedTrueWater`, which isn't in the spec | m/s |
+| navigation.attitude.roll (heel) | `navigation.attitude` object `.roll` | rad |
+| navigation.attitude.pitch | `navigation.attitude` object `.pitch` | rad |
+| electrical.batteries.{id}.voltage | same | V |
+| electrical.batteries.{id}.current | same | A |
+| electrical.batteries.{id}.capacity.stateOfCharge | same | ratio 0–1 |
+
+Battery ids come from the `batteryIds` setting; an empty list means all batteries found.
+
+## Upload contract (see `openapi/ingest.yaml`)
+`POST {serverUrl}/api/v1/ingest`, `Authorization: Bearer <apiKey>`, optional
+`Content-Encoding: gzip`. Body `{ schemaVersion: 1, boatId, sentAt, records: [{ ts, values }] }`.
+- `boatId` = `app.selfId` as is (UUID or MMSI URN).
+- Idempotent on (boatId, ts); 200 `{accepted, duplicates}`.
+- 401/403 → stop uploading, `setPluginError`, wait for config change. 413 → halve batch.
+  400/422 → limited retries, then move to `queue/rejected/`. 429/5xx/network → exp. backoff
+  with jitter (30 s → 30 min), honour `Retry-After`.
+
+## Hard constraints
+- Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local
+  receive time) → `null`.
+- Clock gate: no snapshots until system time ≥ build-time floor date **or**
+  `navigation.datetime` has been received. Status shows "Waiting for valid clock".
+- Delete queued records only after a 2xx. Enforce `maxQueuedRecords` by dropping oldest.
+- Queue lives under `app.getDataDirPath()`, never in the package directory.
+- **Never log or put the API key in status messages or errors.**
+- `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
+  and abort in-flight requests.
+- Use `app.subscriptionmanager.subscribe` (not `streambundle`), `setPluginStatus`/
+  `setPluginError` (not the deprecated `setProvider*`).
+- Pin dev dependencies to exact versions at least two weeks old.
+
+## Settings
+serverUrl, apiKey, intervalMinutes (5), batteryIds ([]), stalenessSeconds (60),
+batchSize (100), maxQueuedRecords (20000), gzip (true).
+
+## Process
+Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 wiring/lifecycle →
+5 real-server check + README. Run tests and commit after each phase.
