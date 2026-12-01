@@ -56,34 +56,67 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/IngestRequest'
-            example:
-              schemaVersion: 1
-              boatId: urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d
-              sentAt: '2026-12-01T10:05:02.311Z'
-              records:
-                - ts: '2026-12-01T10:00:00.000Z'
-                  values:
-                    navigation.speedOverGround: 3.12
-                    navigation.speedThroughWater: 3.01
-                    environment.depth.belowSurface: 12.4
-                    environment.depth.belowTransducer: 11.9
-                    navigation.headingTrue: 1.571
-                    navigation.headingMagnetic: 1.623
-                    navigation.courseOverGroundTrue: 1.588
-                    navigation.position: { latitude: 54.3233, longitude: 10.1394 }
-                    environment.wind.angleApparent: -0.785
-                    environment.wind.angleTrueWater: -1.134
-                    environment.wind.directionTrue: 4.712
-                    environment.wind.speedApparent: 7.8
-                    environment.wind.speedTrue: 5.9
-                    navigation.attitude.roll: 0.21
-                    navigation.attitude.pitch: -0.02
-                    electrical.batteries.house.voltage: 12.84
-                    electrical.batteries.house.current: -4.2
-                    electrical.batteries.house.capacity.stateOfCharge: 0.87
-                    electrical.batteries.starter.voltage: 12.71
-                    electrical.batteries.starter.current: null
-                    electrical.batteries.starter.capacity.stateOfCharge: null
+            examples:
+              twoSnapshots:
+                summary: Two snapshots 5 minutes apart, two batteries
+                description: |
+                  Shown uncompressed; the plugin sends it with `Content-Encoding: gzip`.
+                  In the second record depth is null (sounder lost bottom / stale > 60 s).
+                  The starter battery monitor reports voltage only.
+                  Reading the values: angleApparent -0.785 rad = 45° to port;
+                  directionTrue 4.712 rad = wind from 270° (west); speedTrue 5.9 m/s ≈ 11.5 kn;
+                  roll 0.21 rad ≈ 12° heel to starboard; stateOfCharge 0.87 = 87 %.
+                value:
+                  schemaVersion: 1
+                  boatId: urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d
+                  sentAt: '2026-12-01T10:05:02.311Z'
+                  records:
+                    - ts: '2026-12-01T10:00:00.000Z'
+                      values:
+                        navigation.speedOverGround: 3.12
+                        navigation.speedThroughWater: 3.01
+                        environment.depth.belowSurface: 12.4
+                        environment.depth.belowTransducer: 11.9
+                        navigation.headingTrue: 1.571
+                        navigation.headingMagnetic: 1.623
+                        navigation.courseOverGroundTrue: 1.588
+                        navigation.position: { latitude: 54.3233, longitude: 10.1394 }
+                        environment.wind.angleApparent: -0.785
+                        environment.wind.angleTrueWater: -1.134
+                        environment.wind.directionTrue: 4.712
+                        environment.wind.speedApparent: 7.8
+                        environment.wind.speedTrue: 5.9
+                        navigation.attitude.roll: 0.21
+                        navigation.attitude.pitch: -0.02
+                        electrical.batteries.house.voltage: 12.84
+                        electrical.batteries.house.current: -4.2
+                        electrical.batteries.house.capacity.stateOfCharge: 0.87
+                        electrical.batteries.starter.voltage: 12.71
+                        electrical.batteries.starter.current: null
+                        electrical.batteries.starter.capacity.stateOfCharge: null
+                    - ts: '2026-12-01T10:05:00.000Z'
+                      values:
+                        navigation.speedOverGround: 3.35
+                        navigation.speedThroughWater: 3.20
+                        environment.depth.belowSurface: null
+                        environment.depth.belowTransducer: null
+                        navigation.headingTrue: 1.602
+                        navigation.headingMagnetic: 1.654
+                        navigation.courseOverGroundTrue: 1.611
+                        navigation.position: { latitude: 54.3241, longitude: 10.1462 }
+                        environment.wind.angleApparent: -0.802
+                        environment.wind.angleTrueWater: -1.151
+                        environment.wind.directionTrue: 4.745
+                        environment.wind.speedApparent: 8.3
+                        environment.wind.speedTrue: 6.2
+                        navigation.attitude.roll: 0.24
+                        navigation.attitude.pitch: -0.01
+                        electrical.batteries.house.voltage: 12.82
+                        electrical.batteries.house.current: -4.5
+                        electrical.batteries.house.capacity.stateOfCharge: 0.86
+                        electrical.batteries.starter.voltage: 12.71
+                        electrical.batteries.starter.current: null
+                        electrical.batteries.starter.capacity.stateOfCharge: null
       responses:
         '200':
           description: Batch processed. Every record is now stored (new or duplicate).
@@ -91,17 +124,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResponse'
-              example: { accepted: 1, duplicates: 0 }
+              examples:
+                firstUpload:
+                  summary: First upload of the batch
+                  description: Both records are new. The plugin deletes them locally.
+                  value: { accepted: 2, duplicates: 0 }
+                resend:
+                  summary: Same batch sent again
+                  description: |
+                    E.g. the connection dropped before the client saw the first reply.
+                    Nothing is stored twice; the client treats this as success.
+                  value: { accepted: 0, duplicates: 2 }
+                partialResend:
+                  summary: Batch overlapping an earlier upload
+                  value: { accepted: 1, duplicates: 1 }
         '400':
           description: Malformed request (invalid JSON, bad gzip).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401':
-          description: Missing or invalid API key.
+          description: |
+            Missing or invalid API key. The plugin stops uploading, keeps queuing locally,
+            and shows "Server rejected API key (401) — update the key in plugin config".
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+              example: { error: unauthorized, message: Invalid API key }
         '403':
           description: Key is valid but not allowed to write for this boatId.
           content:
@@ -123,11 +172,18 @@ paths:
         '500':
           description: Server error; client retries later.
         '503':
-          description: Temporarily unavailable; client retries later.
+          description: |
+            Temporarily unavailable. With `Retry-After: 120` the client waits at least
+            120 s, then retries the same batch.
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
               schema: { type: integer }
+              example: 120
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: unavailable, message: 'Server is overloaded, try again later' }
 components:
   securitySchemes:
     bearerAuth:
