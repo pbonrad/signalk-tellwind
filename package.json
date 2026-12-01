@@ -17,6 +17,15 @@
     "signalk-category-utility",
     "tellwind"
   ],
+  "homepage": "https://github.com/pbonrad/signalk-tellwind#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pbonrad/signalk-tellwind.git"
+  },
+  "bugs": {
+    "url": "https://github.com/pbonrad/signalk-tellwind/issues"
+  },
+  "author": "Peter Bonrad",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/write-build-info.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
