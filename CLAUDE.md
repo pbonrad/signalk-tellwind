@@ -24,8 +24,10 @@ npm test             # vitest run
 | File | Role |
 |---|---|
 | `src/config.ts` | JSON Schema, defaults, `parseConfig` (never throws) |
-| `src/paths.ts` | path table: key, Signal K path, extractor |
-| `src/sampler.ts` | `Sampler` interface + `SnapshotSampler` (latest-value cache, staleness, clock gate) |
+| `src/paths.ts` | path table, battery path parsing, value extractors |
+| `src/sampler.ts` | `Sampler` interface + `SnapshotSampler` (latest-value cache, staleness) |
+| `src/clock.ts` | `ClockGate` (floor date / GPS time), `loadBuildFloor` |
+| `src/subscription.ts` | `subscribe()` on vessels.self, `handleDelta()` routing |
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
 | `src/uploader.ts` | payload, gzip, response classification, backoff, 401 latch |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader |
@@ -78,6 +80,12 @@ Battery ids come from the `batteryIds` setting; an empty list means all batterie
 - **Never log or put the API key in status messages or errors.**
 - `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
   and abort in-flight requests.
+- Subscribe with `policy: 'instant'` (minPeriod 1000). Never `fixed`: it re-sends the last
+  value every period, which would make stale values look fresh. A delta with
+  `state.timedOut` clears the cached value immediately.
+- Staleness uses a monotonic clock (`performance.now()`), never wall time.
+- The floor date is written to `dist/build-info.json` by `scripts/write-build-info.mjs`
+  during `npm run build`; `FALLBACK_FLOOR` in `src/clock.ts` is used when it is missing.
 - Use `app.subscriptionmanager.subscribe` (not `streambundle`), `setPluginStatus`/
   `setPluginError` (not the deprecated `setProvider*`).
 - Pin dev dependencies to exact versions at least two weeks old.
