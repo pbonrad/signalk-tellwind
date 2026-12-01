@@ -18,7 +18,13 @@ npm install
 npm run build        # tsc → dist/
 npm run typecheck    # src + tests
 npm test             # vitest run
+npm run mock-server -- --port 3999 --key test-key [--mode ok]   # Node >= 22.18
+curl -X POST 'http://127.0.0.1:3999/__mode?mode=500'  # ok|401|403|413|422|429|500|503|flaky|drop
+curl http://127.0.0.1:3999/__records
 ```
+Mock server: `test/mock/mockIngestServer.ts` (self-contained, erasable TS only, so Node can
+run it without a build). `drop` mode stores the batch but kills the connection before the
+reply — use it to test idempotent resends.
 
 ## Module layout (target)
 | File | Role |
@@ -67,8 +73,12 @@ Battery ids come from the `batteryIds` setting; an empty list means all batterie
 - `boatId` = `app.selfId` as is (UUID or MMSI URN).
 - Idempotent on (boatId, ts); 200 `{accepted, duplicates}`.
 - 401/403 → stop uploading, `setPluginError`, wait for config change. 413 → halve batch.
-  400/422 → limited retries, then move to `queue/rejected/`. 429/5xx/network → exp. backoff
-  with jitter (30 s → 30 min), honour `Retry-After`.
+  400/422 → 3 attempts on the same batch, then move to `queue/rejected/`. 429/5xx/other →
+  exp. backoff with equal jitter (30 s → 30 min cap), honour `Retry-After` (max 1 h).
+  Network errors/timeouts (boat offline) cap at 5 min. 404 adds a "check the server URL" hint.
+- Uploader: `kick()` is cheap and respects the backoff window; `stop()` aborts in-flight
+  requests. Per-request timeout 60 s. URLs in logs go through `redactUrl()`.
+- Node 18 floor: no `AbortSignal.any` (combine signals by hand).
 
 ## Hard constraints
 - Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local

@@ -20,6 +20,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "mock-server": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/mock-server.mjs",
     "prepare": "npm run build"
   },
   "engines": {
