@@ -92,6 +92,21 @@ Battery ids come from the `batteryIds` setting; an empty list means all batterie
   otherwise one `setPluginStatus` line (snapshot · upload · waiting · warnings, incl. GPS clock
   skew > 5 min).
 
+## Testing against a real Signal K server
+Full steps in README → "Testing with Signal K sample data" (throwaway server install, tarball
+install of the plugin, `intervalMinutes: 1`, mock server on 3999, `--sample-n2k-data`).
+Verified with signalk-server 2.37.0: queue lives in `<configDir>/plugin-config-data/signalk-tellwind/queue/`;
+sample data fills SOG, STW, belowTransducer, headingTrue, COG, position, AWA, AWS, battery `1`
+(voltage, current). Its `navigation.datetime` is from 2014 and is correctly ignored by the
+clock gate. Plugin status is readable at `GET /skServer/plugins` (`statusMessage`); saving
+config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
+
+## Packaging
+- Build runs on `prepack` (not `prepare`): consumers install the prebuilt `dist/` and need no
+  install scripts. `files`: dist/, openapi/, README.md.
+- Install: App Store / `npm install signalk-tellwind` / tarball (`npm pack`) / `npm link`, in
+  `~/.signalk` (Venus OS Large: `/data/conf/signalk`).
+
 ## Hard constraints
 - Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local
   receive time) → `null`.
