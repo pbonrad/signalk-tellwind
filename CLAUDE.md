@@ -76,6 +76,9 @@ Battery ids come from the `batteryIds` setting; an empty list means all batterie
 - Clock gate: no snapshots until system time ≥ build-time floor date **or**
   `navigation.datetime` has been received. Status shows "Waiting for valid clock".
 - Delete queued records only after a 2xx. Enforce `maxQueuedRecords` by dropping oldest.
+- Queue file = `<ts with ':'→'-'>.json` (lexical order = time order); write is tmp + fsync +
+  rename. Corrupt files and server-rejected batches go to `queue/rejected/` (max 1000).
+  Same ts overwrites (matches the server's boatId+ts uniqueness).
 - Queue lives under `app.getDataDirPath()`, never in the package directory.
 - **Never log or put the API key in status messages or errors.**
 - `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
