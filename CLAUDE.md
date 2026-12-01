@@ -102,6 +102,8 @@ clock gate. Plugin status is readable at `GET /skServer/plugins` (`statusMessage
 config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
 
 ## Packaging
+- License: Apache-2.0 (`LICENSE` is the verbatim apache.org text; copyright line lives in
+  `NOTICE`). Both are in the `files` whitelist.
 - Build runs on `prepack` (not `prepare`): consumers install the prebuilt `dist/` and need no
   install scripts. `files`: dist/, openapi/, README.md.
 - Install: App Store / `npm install signalk-tellwind` / tarball (`npm pack`) / `npm link`, in

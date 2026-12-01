@@ -194,3 +194,15 @@ With `--sample-n2k-data` (Signal K 2.37.0) you can expect SOG, STW, depth below 
 heading true, COG, position, AWA, AWS and one battery (`1`: voltage and current) to be filled.
 Heading magnetic, true wind, depth below surface, heel/pitch and battery state of charge are
 empty because the sample contains no such data and no calculating plugin is installed.
+
+## Contributing
+
+Contributions are welcome: bug reports, ideas and pull requests. Please run `npm test` and
+`npm run typecheck` before opening a pull request, and keep the constraints in `CLAUDE.md` in
+mind (no runtime dependencies or native modules, never log the API key). By submitting a
+contribution you agree that it is licensed under the Apache License 2.0 (section 5 of the
+license).
+
+## License
+
+Copyright 2026 Peter Bonrad. Licensed under the [Apache License, Version 2.0](LICENSE).
