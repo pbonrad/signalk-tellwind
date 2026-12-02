@@ -43,6 +43,6 @@
     "@signalk/server-api": "2.37.0",
     "@types/node": "22.20.5",
     "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "vitest": "5.1.1"
   }
 }
