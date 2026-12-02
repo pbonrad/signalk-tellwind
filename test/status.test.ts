@@ -21,7 +21,7 @@ function input(over: Partial<StatusInput> = {}, up: Partial<UploaderState> = {})
     },
     pending: 0,
     waitingForClock: false,
-    lastSnapshotAt: null,
+    lastRecordAt: null,
     clockSkewMs: null,
     dropped: 0,
     queueError: null,
@@ -31,25 +31,25 @@ function input(over: Partial<StatusInput> = {}, up: Partial<UploaderState> = {})
 }
 
 describe('formatStatus', () => {
-  it('before the first snapshot', () => {
-    expect(formatStatus(input()).message).toBe('Running, first snapshot pending · 0 records waiting')
+  it('before the first record', () => {
+    expect(formatStatus(input()).message).toBe('Running, first record at the end of this interval · 0 records waiting')
   })
 
   it('normal operation', () => {
-    const s = formatStatus(input({ lastSnapshotAt: at(10, 5) }, { lastSuccessAt: at(10, 5) }))
-    expect(s).toEqual({ level: 'status', message: 'Snapshot 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting' })
+    const s = formatStatus(input({ lastRecordAt: at(10, 5) }, { lastSuccessAt: at(10, 5) }))
+    expect(s).toEqual({ level: 'status', message: 'Recorded 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting' })
   })
 
   it('offline with backlog', () => {
     const s = formatStatus(
       input(
-        { lastSnapshotAt: at(10, 15), pending: 3 },
+        { lastRecordAt: at(10, 15), pending: 3 },
         { lastError: 'network error (ENOTFOUND) (https://tellwind.example.com/api/v1/ingest)', nextAttemptAt: at(10, 20) },
       ),
     )
     expect(s.level).toBe('status')
     expect(s.message).toBe(
-      'Snapshot 10:15 UTC · Upload failing: network error (ENOTFOUND) (https://tellwind.example.com/api/v1/ingest); retry 10:20 UTC · 3 records waiting',
+      'Recorded 10:15 UTC · Upload failing: network error (ENOTFOUND) (https://tellwind.example.com/api/v1/ingest); retry 10:20 UTC · 3 records waiting',
     )
   })
 
@@ -64,7 +64,7 @@ describe('formatStatus', () => {
   it('queue write failure is an error', () => {
     expect(formatStatus(input({ queueError: 'ENOSPC', pending: 7 }))).toEqual({
       level: 'error',
-      message: 'Cannot store snapshot: ENOSPC. 7 records waiting.',
+      message: 'Cannot store record: ENOSPC. 7 records waiting.',
     })
   })
 
@@ -75,7 +75,7 @@ describe('formatStatus', () => {
   it('shows warnings: dropped, rejected, clock skew, config', () => {
     const m = formatStatus(
       input(
-        { lastSnapshotAt: at(10, 5), dropped: 2, clockSkewMs: -12 * 60_000, configWarnings: ['Server URL is not https'] },
+        { lastRecordAt: at(10, 5), dropped: 2, clockSkewMs: -12 * 60_000, configWarnings: ['Server URL is not https'] },
         { rejected: 1 },
       ),
     ).message

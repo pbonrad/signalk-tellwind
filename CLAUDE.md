@@ -1,7 +1,8 @@
 # signalk-tellwind — Tellwind Logger
 
-Boat-side Signal K server plugin for **Tellwind: follow the boat**. Every N minutes it
-takes one snapshot of selected self-vessel values, queues it on local disk, and uploads
+Boat-side Signal K server plugin for **Tellwind: follow the boat**. It samples selected
+self-vessel values once per second and every N minutes stores one record of interval
+summaries (avg/min/max, circular mean for angles), queues it on local disk, and uploads
 queued records over HTTPS when the server is reachable, deleting them after a 2xx.
 
 ## Stack
@@ -33,9 +34,8 @@ reply — use it to test idempotent resends.
 |---|---|
 | `src/config.ts` | JSON Schema, defaults, `parseConfig` (never throws) |
 | `src/paths.ts` | path table, battery path parsing, value extractors |
-| `src/sampler.ts` | `Sampler` interface + `SnapshotSampler` (latest-value cache, staleness) |
-| `src/aggregate.ts` | v2 math: `LinearAccumulator`, `CircularAccumulator`, `round4` (4 decimals) |
-| `src/sampler.ts` (v2) | `AggregatingSampler`: latest-value cache + `sample()` once per second → `takeRecord()` |
+| `src/aggregate.ts` | `LinearAccumulator`, `CircularAccumulator`, `round4` (4 decimals) |
+| `src/sampler.ts` | `Sampler` interface + `AggregatingSampler`: latest-value cache, `sample()` once per second, `takeRecord()` / `reset()` |
 | `src/clock.ts` | `ClockGate` (floor date / GPS time), `loadBuildFloor` |
 | `src/subscription.ts` | `subscribe()` on vessels.self, `handleDelta()` routing |
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
@@ -97,14 +97,16 @@ servers answer it with 422.
 - Node 18 floor: no `AbortSignal.any` (combine signals by hand).
 - The backoff timer clears `nextAttemptAt` before `kick()`: timers can fire ~1 ms early and
   the retry would otherwise be swallowed (regression test exists).
-- Scheduler: chained `setTimeout`, aligned to wall-clock interval boundaries; record `ts` =
-  nearest boundary (e.g. 10:05:00.000Z). Kicks the uploader at start for old backlog.
+- Scheduler: `setInterval` 1 s → `sampler.sample(monoNow)`; chained `setTimeout` for the
+  interval, aligned to wall-clock boundaries; record `ts` = nearest boundary = end of the
+  interval (e.g. 10:05:00.000Z). While the clock gate is closed the interval is discarded
+  (`reset()`). Kicks the uploader at start for old backlog.
 - `start()` is sync; queue init is async, guarded by a per-run `stopped` flag so a quick
   `stop()` leaves nothing running. `stop()` returns a Promise and awaits everything.
-- `createPlugin(app, hooks)` — `hooks` (interval, alignment, backoff, clock floor) are for
+- `createPlugin(app, hooks)` — `hooks` (interval, sampleMs, alignment, backoff, clock floor) are for
   tests only; Signal K passes just `app`.
 - Status priority: 401/403 → `setPluginError`; queue write failure → `setPluginError`;
-  otherwise one `setPluginStatus` line (snapshot · upload · waiting · warnings, incl. GPS clock
+  otherwise one `setPluginStatus` line (recorded · upload · waiting · warnings, incl. GPS clock
   skew > 5 min).
 
 ## Testing against a real Signal K server
@@ -134,13 +136,14 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 "CI must pass" (admins bypass, so direct pushes work).
 
 ## Hard constraints
-- Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local
-  receive time) → `null`.
-- Clock gate: no snapshots until system time ≥ build-time floor date **or**
+- Never crash on missing/odd data: a value counts for a second only if fresh (updated within
+  `stalenessSeconds`, by local receive time); no counted second in the interval → `null`.
+- Clock gate: no records until system time ≥ build-time floor date **or**
   `navigation.datetime` has been received. Status shows "Waiting for valid clock".
 - Delete queued records only after a 2xx. Enforce `maxQueuedRecords` by dropping oldest.
 - Queue file = `<ts with ':'→'-'>.json` (lexical order = time order); write is tmp + fsync +
-  rename. Corrupt files and server-rejected batches go to `queue/rejected/` (max 1000).
+  rename. Corrupt files, files without the v2 record shape (v1 left by 0.1.0) and
+  server-rejected batches go to `queue/rejected/` (max 1000).
   Same ts overwrites (matches the server's boatId+ts uniqueness).
 - Queue lives under `app.getDataDirPath()`, never in the package directory.
 - **Never log or put the API key in status messages or errors.**
@@ -165,6 +168,5 @@ Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 
 5 real-server check + README. Run tests and commit after each phase.
 
 v2 (aggregates, plugin 0.2.0), agreed 2026-12-02: 1 contract v2 + mock → 2 `AggregatingSampler`
-(pure, unit tests) → 3 wiring: 1 s tick, old v1 queue files → `rejected/`, remove
-`SnapshotSampler` and the mock's temporary `schemaVersions: [1]` stopgap (`V1_STOPGAP` in
-tests) → 4 real Signal K check, docs, 0.2.0. Publish only after the server accepts v2.
+(pure, unit tests) → 3 wiring (1 s tick, v1 queue files → `rejected/`, v1 code removed) →
+4 real Signal K check, docs, 0.2.0. Publish only after the server accepts v2.

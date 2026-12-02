@@ -32,15 +32,24 @@ export function fileNameFor(ts: string): string {
   return ts.replace(/:/g, '-') + EXT
 }
 
+/**
+ * A queued file is sent only if it has the current (schemaVersion 2) record shape.
+ * Anything else (corrupt, or a v1 snapshot left by plugin 0.1.0) goes to rejected/.
+ */
 function isRecord(x: unknown): x is SampleRecord {
   if (!x || typeof x !== 'object') return false
   const r = x as Record<string, unknown>
   return (
     typeof r.ts === 'string' &&
     !Number.isNaN(Date.parse(r.ts)) &&
+    Number.isInteger(r.intervalSeconds) &&
+    (r.intervalSeconds as number) >= 1 &&
+    Number.isInteger(r.samples) &&
+    (r.samples as number) >= 0 &&
     !!r.values &&
     typeof r.values === 'object' &&
-    !Array.isArray(r.values)
+    !Array.isArray(r.values) &&
+    Object.values(r.values).every((v) => v === null || (typeof v === 'object' && !Array.isArray(v)))
   )
 }
 

@@ -1,7 +1,7 @@
 import type { Delta, SubscribeMessage, Unsubscribes } from '@signalk/server-api'
 import { describe, expect, it } from 'vitest'
 import { ClockGate } from '../src/clock'
-import { SnapshotSampler } from '../src/sampler'
+import { AggregatingSampler } from '../src/sampler'
 import { handleDelta, subscribe, type SubscriptionDeps } from '../src/subscription'
 import { createFakeApp } from './helpers/fakeApp'
 
@@ -11,7 +11,7 @@ function deps(over: Partial<SubscriptionDeps> = {}) {
   let mono = 1000
   const errors: unknown[] = []
   const d: SubscriptionDeps = {
-    sampler: new SnapshotSampler({ stalenessMs: 60_000, batteryIds: [] }),
+    sampler: new AggregatingSampler({ stalenessMs: 60_000, batteryIds: [], intervalSeconds: 300 }),
     clock: new ClockGate(new Date('2026-12-01T00:00:00.000Z')),
     batteryIds: [],
     monoNow: () => mono,
@@ -20,6 +20,12 @@ function deps(over: Partial<SubscriptionDeps> = {}) {
     ...over,
   }
   return { d, errors, setMono: (m: number) => (mono = m) }
+}
+
+/** One per-second sample, then the interval's values. */
+function values(d: SubscriptionDeps) {
+  d.sampler.sample(1000)
+  return d.sampler.takeRecord(NOW, 1000).values
 }
 
 const delta = (values: Array<{ path: string; value: unknown; state?: object }>): Delta =>
@@ -36,10 +42,10 @@ describe('handleDelta', () => {
       ]),
       d,
     )
-    const v = d.sampler.takeRecord(NOW, 1000).values
-    expect(v['navigation.speedOverGround']).toBe(3.1)
-    expect(v['navigation.attitude.roll']).toBe(0.1)
-    expect(v['electrical.batteries.house.voltage']).toBe(12.8)
+    const v = values(d)
+    expect(v['navigation.speedOverGround']).toMatchObject({ avg: 3.1, n: 1 })
+    expect(v['navigation.attitude.roll']).toMatchObject({ avg: 0.1 })
+    expect(v['electrical.batteries.house.voltage']).toMatchObject({ avg: 12.8 })
   })
 
   it('routes navigation.datetime to the clock gate only', () => {
@@ -47,7 +53,7 @@ describe('handleDelta', () => {
     expect(d.clock.state(0).valid).toBe(false)
     handleDelta(delta([{ path: 'navigation.datetime', value: '2026-12-02T00:00:00.000Z' }]), d)
     expect(d.clock.state(0).valid).toBe(true)
-    expect(d.sampler.takeRecord(NOW, 1000).values).not.toHaveProperty('navigation.datetime')
+    expect(values(d)).not.toHaveProperty('navigation.datetime')
   })
 
   it('treats state.timedOut as stale', () => {
@@ -57,7 +63,7 @@ describe('handleDelta', () => {
       delta([{ path: 'environment.depth.belowSurface', value: null, state: { timedOut: true, lastValue: { value: 12 } } }]),
       d,
     )
-    expect(d.sampler.takeRecord(NOW, 1000).values['environment.depth.belowSurface']).toBeNull()
+    expect(values(d)['environment.depth.belowSurface']).toBeNull()
   })
 
   it('survives malformed deltas', () => {
@@ -91,7 +97,7 @@ describe('subscribe', () => {
     expect(captured?.subscribe.map((s) => s.path)).toContain('electrical.batteries.*')
 
     callback?.(delta([{ path: 'navigation.speedOverGround', value: 2 }]))
-    expect(d.sampler.takeRecord(NOW, 1000).values['navigation.speedOverGround']).toBe(2)
+    expect(values(d)['navigation.speedOverGround']).toMatchObject({ avg: 2 })
 
     unsubscribes.forEach((u) => u())
     expect(unsubscribed).toBe(1)
@@ -106,12 +112,14 @@ describe('subscribe', () => {
     })
     const { d, errors } = deps({
       sampler: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         onValue: () => {
           throw new Error('boom')
         },
         onTimedOut: () => {},
-        takeRecord: () => ({ ts: '', values: {} }),
+        sample: () => {},
+        takeRecord: () => ({ ts: '', intervalSeconds: 1, samples: 0, values: {} }),
+        reset: () => {},
       },
     })
     subscribe(app, [], d)

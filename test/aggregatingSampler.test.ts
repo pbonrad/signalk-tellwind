@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SCALAR_PATHS } from '../src/paths'
-import { type AggregateRecord, AggregatingSampler } from '../src/sampler'
+import { AggregatingSampler, type SampleRecord } from '../src/sampler'
 import { validator } from './helpers/contract'
 import { checkRecordV2 } from './mock/mockIngestServer'
 
@@ -13,7 +13,7 @@ function sampler(batteryIds: string[] = [], intervalSeconds = 300) {
 }
 
 /** Every record must satisfy the contract and the mock server. */
-function take(s: AggregatingSampler, monoNowMs: number, end = END): AggregateRecord {
+function take(s: AggregatingSampler, monoNowMs: number, end = END): SampleRecord {
   const r = s.takeRecord(end, monoNowMs)
   expect(validateRecord(r)).toBeNull()
   expect(checkRecordV2(r)).toBeNull()
@@ -221,5 +221,71 @@ describe('AggregatingSampler', () => {
     expect(cog.n).toBe(300)
     expect(cog.mean > 6 || cog.mean < 0.1).toBe(true) // around north, not ~π
     expect(JSON.stringify(r).length).toBeLessThan(2000)
+  })
+})
+
+// Carried over from the v1 snapshot sampler tests: input handling is unchanged.
+describe('AggregatingSampler input handling', () => {
+  const one = (feed: (s: AggregatingSampler) => void, batteryIds: string[] = []) => {
+    const s = sampler(batteryIds)
+    feed(s)
+    s.sample(1)
+    return take(s, 2).values
+  }
+
+  it('ignores unknown paths and other battery fields', () => {
+    const v = one((s) => {
+      s.onValue('environment.water.temperature', 290, 1)
+      s.onValue('electrical.batteries.house.temperature', 300, 1)
+      s.onValue('electrical.batteries.house.capacity.remaining', 1000, 1)
+    })
+    expect(v).not.toHaveProperty('environment.water.temperature')
+    expect(Object.keys(v).filter((k) => k.startsWith('electrical'))).toEqual([])
+  })
+
+  it('rejects invalid positions', () => {
+    for (const bad of [{ latitude: 91, longitude: 0 }, { latitude: 1 }, 'x', null]) {
+      expect(one((s) => s.onValue('navigation.position', bad, 1))['navigation.position']).toBeNull()
+    }
+  })
+
+  it('a null value (e.g. sounder lost bottom) does not count', () => {
+    const v = one((s) => s.onValue('environment.depth.belowSurface', null, 1))
+    expect(v['environment.depth.belowSurface']).toBeNull()
+  })
+
+  it('clears roll and pitch on a null attitude or a timeout', () => {
+    expect(
+      one((s) => {
+        s.onValue('navigation.attitude', { roll: 0.2, pitch: 0.05 }, 1)
+        s.onValue('navigation.attitude', null, 1)
+      })['navigation.attitude.roll'],
+    ).toBeNull()
+    const v = one((s) => {
+      s.onValue('navigation.attitude', { roll: 0.2, pitch: 0.05 }, 1)
+      s.onTimedOut('navigation.attitude')
+    })
+    expect(v['navigation.attitude.roll']).toBeNull()
+    expect(v['navigation.attitude.pitch']).toBeNull()
+  })
+
+  it('keeps a seen battery in later records (as null) after it goes quiet', () => {
+    const s = sampler()
+    s.onValue('electrical.batteries.0.voltage', 12.5, 0)
+    s.sample(0)
+    take(s, 0)
+    s.sample(STALE_MS + 1)
+    expect(take(s, STALE_MS + 1).values).toHaveProperty('electrical.batteries.0.voltage', null)
+  })
+
+  it('reset() discards the interval', () => {
+    const s = sampler()
+    s.onValue('navigation.speedOverGround', 3, 0)
+    s.sample(0)
+    s.reset()
+    s.sample(1000)
+    const r = take(s, 1000)
+    expect(r.samples).toBe(1)
+    expect(r.values['navigation.speedOverGround']).toMatchObject({ n: 1 })
   })
 })

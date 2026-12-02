@@ -24,19 +24,21 @@ export const DEFAULTS = {
 } as const
 
 export const PLUGIN_DESCRIPTION =
-  'Boat-side logger for Tellwind (follow the boat). Records a snapshot of navigation, ' +
-  'wind, depth, attitude and battery data every few minutes and uploads it to your ' +
+  'Boat-side logger for Tellwind (follow the boat). Records navigation, wind, depth, ' +
+  'attitude and battery data (average, minimum and maximum every few minutes) and uploads it to your ' +
   'Tellwind server. Works offline and catches up when a connection is available.'
 
 const SCHEMA_DESCRIPTION = [
-  'Every Interval minutes this plugin records one snapshot of the current values below and stores it on this device. ' +
-    'When the server can be reached, stored snapshots are uploaded and then deleted locally. ' +
-    'Without a connection, snapshots are kept (up to Max stored records) and uploaded later.',
+  'The plugin reads the values below once per second. Every Interval minutes it stores one record on this device with ' +
+    'the average, minimum and maximum of each value (directions: average direction and how steady it was), plus the ' +
+    'position at the end of the interval. ' +
+    'When the server can be reached, stored records are uploaded and then deleted locally. ' +
+    'Without a connection, records are kept (up to Max stored records) and uploaded later.',
   'Recorded data: speed (SOG, STW), depth (below surface, below transducer), heading (true, magnetic), COG, position, ' +
     'wind (AWA, AWS, TWA, TWS, TWD), heel and pitch, and battery voltage, current and state of charge.',
   'Requirements: true wind (TWA/TWS/TWD) and depth below surface are usually calculated values. Install and configure ' +
     'a plugin such as signalk-derived-data, or these values will be empty.',
-  'Status: the plugin status line shows the last snapshot, the last upload and how many records are waiting. ' +
+  'Status: the plugin status line shows the last record, the last upload and how many records are waiting. ' +
     'If the server rejects the API key, uploads stop and an error is shown until you correct the key and save.',
 ].join('\n\n')
 
@@ -62,7 +64,7 @@ export const schema = {
     intervalMinutes: {
       type: 'number',
       title: 'Interval (minutes)',
-      description: 'How often a snapshot is taken. Default 5 (about 290 records per day).',
+      description: 'Length of one record: values are averaged over this time. Default 5 (about 290 records per day).',
       default: DEFAULTS.intervalMinutes,
       minimum: 1,
       maximum: 1440,
@@ -80,8 +82,9 @@ export const schema = {
       type: 'number',
       title: 'Staleness limit (seconds)',
       description:
-        'A value not updated within this time is recorded as empty rather than repeating an old reading, ' +
-        'e.g. when an instrument is switched off. Default 60.',
+        'A value not updated within this time stops counting towards the average instead of repeating an old ' +
+        'reading, e.g. when an instrument is switched off; with no fresh reading in an interval it is recorded ' +
+        'as empty. Default 60.',
       default: DEFAULTS.stalenessSeconds,
       minimum: 1,
       maximum: 86400,

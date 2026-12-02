@@ -17,7 +17,12 @@ afterEach(() => {
 /** Record at minute m after 10:00. */
 function rec(m: number, v = m): SampleRecord {
   const ts = new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString()
-  return { ts, values: { 'navigation.speedOverGround': v, 'navigation.headingTrue': null } }
+  return {
+    ts,
+    intervalSeconds: 60,
+    samples: 60,
+    values: { 'navigation.speedOverGround': { avg: v, min: v, max: v, n: 60 }, 'navigation.headingTrue': null },
+  }
 }
 
 async function queue(maxRecords = 100) {
@@ -63,7 +68,7 @@ describe('FileQueue', () => {
     await q.enqueue(rec(0, 2))
     const batch = await q.peekBatch(10)
     expect(batch).toHaveLength(1)
-    expect(batch[0]!.record.values['navigation.speedOverGround']).toBe(2)
+    expect(batch[0]!.record.values['navigation.speedOverGround']).toMatchObject({ avg: 2 })
   })
 
   it('drops the oldest records beyond maxRecords', async () => {
@@ -92,11 +97,20 @@ describe('FileQueue', () => {
     const q = await queue()
     await q.enqueue(rec(5))
     fs.writeFileSync(path.join(dir, fileNameFor(rec(1).ts)), 'not json')
-    fs.writeFileSync(path.join(dir, fileNameFor(rec(2).ts)), JSON.stringify({ ts: 'nope', values: {} }))
+    fs.writeFileSync(path.join(dir, fileNameFor(rec(2).ts)), JSON.stringify({ ...rec(2), ts: 'nope' }))
     const batch = await q.peekBatch(10)
     expect(batch.map((b) => b.record)).toEqual([rec(5)])
     expect(await q.count()).toBe(1)
     expect(await q.rejectedCount()).toBe(2)
+  })
+
+  it('sets v1 snapshots left by plugin 0.1.0 aside instead of sending them', async () => {
+    const q = await queue()
+    const v1 = { ts: rec(1).ts, values: { 'navigation.speedOverGround': 3.1, 'navigation.headingTrue': null } }
+    fs.writeFileSync(path.join(dir, fileNameFor(v1.ts)), JSON.stringify(v1))
+    await q.enqueue(rec(5))
+    expect((await q.peekBatch(10)).map((b) => b.record)).toEqual([rec(5)])
+    expect(fs.readdirSync(path.join(dir, REJECTED_DIR))).toEqual([fileNameFor(v1.ts)])
   })
 
   it('reject moves records aside and caps rejected/', async () => {
@@ -120,13 +134,13 @@ describe('FileQueue', () => {
     const N = 20_500
     const tsAt = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 300_000).toISOString()
     for (let i = 0; i < N; i++) {
-      fs.writeFileSync(path.join(dir, fileNameFor(tsAt(i))), JSON.stringify({ ts: tsAt(i), values: { a: i } }))
+      fs.writeFileSync(path.join(dir, fileNameFor(tsAt(i))), JSON.stringify({ ...rec(0, i), ts: tsAt(i) }))
     }
     const q = await queue(20_000)
     expect(await q.count()).toBe(N)
 
     const t0 = performance.now()
-    const dropped = await q.enqueue({ ts: tsAt(N), values: { a: N } })
+    const dropped = await q.enqueue({ ...rec(0, N), ts: tsAt(N) })
     const batch = await q.peekBatch(100)
     const elapsed = performance.now() - t0
 

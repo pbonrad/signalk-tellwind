@@ -153,7 +153,7 @@ export class Uploader {
 
   /**
    * Start an upload run unless one is running, we are backing off, or the key
-   * was rejected. Safe to call often (e.g. after every snapshot).
+   * was rejected. Safe to call often (e.g. after every record).
    */
   kick(): void {
     if (this.stopped || this.s.authFailed || this.running) return

@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 /**
- * Clock gate: snapshots are taken only once the system clock looks sane, i.e.
+ * Clock gate: records are stored only once the system clock looks sane, i.e.
  * system time >= build-time floor date, OR a valid navigation.datetime (GPS)
  * has been received. Record timestamps always come from the system clock.
  */

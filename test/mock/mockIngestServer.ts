@@ -131,11 +131,6 @@ export interface MockOptions {
   /** Respond 413 above this many (decompressed) bytes. */
   maxBodyBytes?: number
   retryAfterSeconds?: number
-  /**
-   * Accepted schemaVersions (default [2]). Version 1 is withdrawn; [1] is only a
-   * stopgap for tests of the old snapshot sampler until it is replaced.
-   */
-  schemaVersions?: number[]
 }
 
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
@@ -159,7 +154,6 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
   const records = new Map<string, MockRecord>()
   const requests: MockRequestLog[] = []
   const retryAfter = String(opts.retryAfterSeconds ?? 1)
-  const versions = opts.schemaVersions ?? [2]
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -214,7 +208,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
       } catch {
         return reply(400, { error: 'bad_json' })
       }
-      if (mode === '422' || !versions.includes(body.schemaVersion as number)) {
+      if (mode === '422' || body.schemaVersion !== 2) {
         return reply(422, { error: 'invalid', message: `unsupported schemaVersion ${String(body.schemaVersion)}` })
       }
       if (typeof body.boatId !== 'string' || body.boatId === '' || !Array.isArray(body.records) || body.records.length === 0) {
@@ -224,12 +218,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
 
       // Validate the whole batch first: it is stored completely or not at all.
       for (const r of body.records as unknown[]) {
-        const problem =
-          body.schemaVersion === 2
-            ? checkRecordV2(r)
-            : typeof (r as { ts?: unknown })?.ts === 'string' && typeof (r as { values?: unknown })?.values === 'object'
-              ? null
-              : 'record needs ts and values'
+        const problem = checkRecordV2(r)
         if (problem) return reply(422, { error: 'invalid', message: problem })
       }
 

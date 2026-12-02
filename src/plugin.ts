@@ -4,7 +4,7 @@ import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
 import { ClockGate, loadBuildFloor } from './clock'
 import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema } from './config'
 import { FileQueue } from './queue'
-import { SnapshotSampler } from './sampler'
+import { AggregatingSampler } from './sampler'
 import { Scheduler, type TickResult } from './scheduler'
 import { formatStatus } from './status'
 import { subscribe } from './subscription'
@@ -16,6 +16,7 @@ export const PLUGIN_NAME = 'Tellwind Logger'
 /** Internal overrides for tests; Signal K never passes these. */
 export interface PluginTestHooks {
   intervalMs?: number
+  sampleMs?: number
   align?: boolean
   baseBackoffMs?: number
   clockFloor?: Date
@@ -73,12 +74,17 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       const current: Run = { stopped: false, unsubscribes: [], ready: Promise.resolve() }
       run = current
 
-      const sampler = new SnapshotSampler({ stalenessMs: config.stalenessSeconds * 1000, batteryIds: config.batteryIds })
+      const intervalMs = hooks.intervalMs ?? config.intervalMinutes * 60_000
+      const sampler = new AggregatingSampler({
+        stalenessMs: config.stalenessSeconds * 1000,
+        batteryIds: config.batteryIds,
+        intervalSeconds: Math.max(1, Math.round(intervalMs / 1000)),
+      })
       const clock = new ClockGate(hooks.clockFloor ?? loadBuildFloor())
       const queue = new FileQueue(path.join(app.getDataDirPath(), 'queue'), { maxRecords: config.maxQueuedRecords })
 
       // --- status -----------------------------------------------------------
-      let lastSnapshotAt: number | null = null
+      let lastRecordAt: number | null = null
       let waitingForClock = false
       let dropped = 0
       let queueError: string | null = null
@@ -100,7 +106,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
               uploader: uploader.state,
               pending,
               waitingForClock,
-              lastSnapshotAt,
+              lastRecordAt,
               clockSkewMs: clock.state(Date.now()).skewMs,
               dropped,
               queueError,
@@ -135,14 +141,14 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
 
       const onTick = (r: TickResult) => {
         waitingForClock = r.kind === 'waitingForClock'
-        if (r.kind === 'snapshot') {
-          lastSnapshotAt = Date.parse(r.ts)
+        if (r.kind === 'record') {
+          lastRecordAt = Date.parse(r.ts)
           dropped += r.dropped
           queueError = null
-          app.debug(`snapshot ${r.ts} queued${r.dropped ? `, dropped ${r.dropped} oldest` : ''}`)
+          app.debug(`record ${r.ts} queued (${r.samples} samples)${r.dropped ? `, dropped ${r.dropped} oldest` : ''}`)
         } else if (r.kind === 'error') {
           queueError = errMessage(r.error)
-          app.error(`Tellwind: snapshot failed: ${queueError}`)
+          app.error(`Tellwind: storing record failed: ${queueError}`)
         }
         void refreshStatus()
       }
@@ -167,7 +173,8 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
             clock,
             queue,
             uploader,
-            intervalMs: hooks.intervalMs ?? config.intervalMinutes * 60_000,
+            intervalMs,
+            ...(hooks.sampleMs !== undefined ? { sampleMs: hooks.sampleMs } : {}),
             align: hooks.align ?? true,
             onTick,
           })

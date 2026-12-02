@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs the built plugin (dist/) once on the current Node version without any dev dependency:
-// start → one snapshot → gzip upload to a throwaway local server → stop.
+// start → per-second sampling → one record → gzip upload to a throwaway local server → stop.
 // CI uses it on Node 18, the oldest version the plugin supports (vitest needs Node >= 22).
 //
 //   npm run build && node scripts/smoke-node18.cjs
@@ -53,7 +53,7 @@ async function main() {
     },
   }
 
-  const plugin = createPlugin(app, { intervalMs: 300, align: false, clockFloor: new Date(0) })
+  const plugin = createPlugin(app, { intervalMs: 300, sampleMs: 20, align: false, clockFloor: new Date(0) })
   assert.equal(plugin.id, 'signalk-tellwind')
   assert.equal(typeof plugin.schema().properties, 'object')
 
@@ -65,16 +65,19 @@ async function main() {
   for (const cb of callbacks) cb(delta)
 
   const deadline = Date.now() + 10_000
-  while (received.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+  const withSog = () => received.flatMap((r) => r.records).find((r) => r.values['navigation.speedOverGround'] !== null)
+  while (!withSog() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
   await plugin.stop()
   server.close()
   fs.rmSync(dataDir, { recursive: true, force: true })
 
-  assert.ok(received.length > 0, `no upload received; errors: ${errors.join(' | ')}`)
+  assert.ok(withSog(), `no record with data received; errors: ${errors.join(' | ')}`)
   const req = received[0]
-  assert.equal(req.schemaVersion, 1)
+  assert.equal(req.schemaVersion, 2)
   assert.equal(req.boatId, BOAT)
-  assert.equal(req.records[0].values['navigation.speedOverGround'], 2.5)
+  const rec = withSog()
+  assert.ok(rec.samples > 0 && rec.intervalSeconds >= 1)
+  assert.deepEqual(rec.values['navigation.speedOverGround'], { avg: 2.5, min: 2.5, max: 2.5, n: rec.values['navigation.speedOverGround'].n })
   assert.equal(callbacks.size, 0, 'stop() must unsubscribe')
   for (const s of [...statuses, ...errors]) assert.ok(!s.includes(KEY), 'API key leaked into a status')
   console.log(`ok: Node ${process.version}, ${received.length} upload(s), stopped cleanly`)

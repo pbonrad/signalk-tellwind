@@ -6,9 +6,6 @@ import { createPlugin } from '../src/plugin'
 import { createFakeApp, type FakeApp } from './helpers/fakeApp'
 import { type MockIngestServer, startMockIngestServer } from './mock/mockIngestServer'
 
-// The plugin still sends v1 snapshots until the aggregating sampler is wired in (Phase 3).
-const V1_STOPGAP = { schemaVersions: [1] }
-
 const API_KEY = 'tw_e2e_secret_key'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -104,7 +101,7 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
   let fake: FakeApp
 
   beforeEach(async () => {
-    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY })
+    mock = await startMockIngestServer({ apiKey: API_KEY })
     fake = createFakeApp()
   })
   afterEach(async () => {
@@ -130,7 +127,7 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
 
   it('offline → backlog → online → everything uploaded, no duplicates', async () => {
     mock.setMode('503') // server unreachable / failing
-    const plugin = createPlugin(fake.app, { intervalMs: 30, align: false, baseBackoffMs: 20 })
+    const plugin = createPlugin(fake.app, { intervalMs: 30, sampleMs: 5, align: false, baseBackoffMs: 20 })
     plugin.start(config(), () => {})
     expect(fake.activeSubscriptions()).toBe(1)
     boatData()
@@ -149,13 +146,17 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
     const stored = [...mock.records.values()]
     expect(new Set(stored.map((r) => r.ts)).size).toBe(stored.length)
     expect(stored[0]!.boatId).toBe('urn:mrn:signalk:uuid:00000000-0000-4000-8000-000000000000')
-    expect(stored[0]!.values).toMatchObject({
-      'navigation.speedOverGround': 3.12,
-      'environment.wind.speedTrue': 5.9,
-      'navigation.attitude.roll': 0.21,
-      'navigation.attitude.pitch': -0.02,
+    // The mock already refused anything not matching the v2 contract; check the content.
+    const full = stored.find((r) => (r.samples ?? 0) > 0)!
+    const linear = (x: number) => ({ avg: x, min: x, max: x })
+    expect(full.intervalSeconds).toBe(1) // test interval 30 ms, rounded up to the contract minimum
+    expect(full.values).toMatchObject({
+      'navigation.speedOverGround': linear(3.12),
+      'environment.wind.speedTrue': linear(5.9),
+      'navigation.attitude.roll': linear(0.21),
+      'navigation.attitude.pitch': linear(-0.02),
       'navigation.position': { latitude: 54.3233, longitude: 10.1394 },
-      'electrical.batteries.house.voltage': 12.84,
+      'electrical.batteries.house.voltage': linear(12.84),
       'navigation.headingTrue': null,
     })
     expect(fake.lastStatus()).toMatch(/Uploaded/)
@@ -234,17 +235,17 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
   })
 
   it('uses only configured battery ids', async () => {
-    const plugin = createPlugin(fake.app, { intervalMs: 20, align: false })
+    const plugin = createPlugin(fake.app, { intervalMs: 20, sampleMs: 2, align: false })
     plugin.start(config({ batteryIds: ['house'] }), () => {})
     expect(fake.subscriptions[0]!.subscribe.map((s) => s.path)).toContain('electrical.batteries.house.voltage')
     fake.emit([
       { path: 'electrical.batteries.house.voltage', value: 12.8 },
       { path: 'electrical.batteries.starter.voltage', value: 12.6 },
     ])
-    await until(() => mock.records.size >= 1)
+    await until(() => [...mock.records.values()].some((r) => r.values['electrical.batteries.house.voltage'] !== null))
     await plugin.stop()
-    const values = [...mock.records.values()][0]!.values
-    expect(values['electrical.batteries.house.voltage']).toBe(12.8)
+    const values = [...mock.records.values()].find((r) => r.values['electrical.batteries.house.voltage'] !== null)!.values
+    expect(values['electrical.batteries.house.voltage']).toMatchObject({ avg: 12.8 })
     expect(values).not.toHaveProperty('electrical.batteries.starter.voltage')
   })
 })

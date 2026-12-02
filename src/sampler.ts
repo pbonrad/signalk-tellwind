@@ -18,131 +18,15 @@ import {
   toPosition,
 } from './paths'
 
-export interface SampleRecord {
-  /** UTC ISO 8601 with milliseconds. */
-  ts: string
-  values: Record<string, RecordValue>
-}
-
-/**
- * Sampling strategy. The queue, uploader and payload envelope only depend on
- * this interface, so a future aggregating sampler (avg/min/max) can replace
- * the snapshot sampler. A new record format must bump `schemaVersion`.
- */
-export interface Sampler {
-  readonly schemaVersion: number
-  /** One value update for a self-vessel path. `receivedAtMs` is a monotonic time. */
-  onValue(path: string, value: unknown, receivedAtMs: number): void
-  /** Mark a path as timed out by the server (source stopped sending). */
-  onTimedOut(path: string): void
-  /** Build the record for wall-clock time `now`. `monoNowMs` uses the same clock as `receivedAtMs`. */
-  takeRecord(now: Date, monoNowMs: number): SampleRecord
-}
-
-export interface SnapshotSamplerOptions {
-  stalenessMs: number
-  /** Empty = every battery id seen. */
-  batteryIds: readonly string[]
-}
-
 interface Cell {
   value: RecordValue
   at: number
 }
 
-export const SNAPSHOT_SCHEMA_VERSION = 1
-
-/** v1: the latest value of each path at snapshot time, null if missing or stale. */
-export class SnapshotSampler implements Sampler {
-  readonly schemaVersion = SNAPSHOT_SCHEMA_VERSION
-  private readonly cells = new Map<string, Cell>()
-  private readonly seenBatteries = new Set<string>()
-  private readonly scalar = new Set<string>(SCALAR_PATHS)
-  private readonly configuredBatteries: ReadonlySet<string>
-
-  constructor(private readonly opts: SnapshotSamplerOptions) {
-    this.configuredBatteries = new Set(opts.batteryIds)
-  }
-
-  onValue(path: string, value: unknown, receivedAtMs: number): void {
-    if (this.scalar.has(path)) {
-      this.set(path, finiteNumber(value), receivedAtMs)
-      return
-    }
-    if (path === POSITION_PATH) {
-      this.set(POSITION_PATH, toPosition(value), receivedAtMs)
-      return
-    }
-    if (path === ATTITUDE_PATH) {
-      // Sources may send only some components; update just those present.
-      // A null attitude (source reports nothing) clears both.
-      if (value === null) {
-        this.set(ATTITUDE_KEYS.roll, null, receivedAtMs)
-        this.set(ATTITUDE_KEYS.pitch, null, receivedAtMs)
-        return
-      }
-      if (value && typeof value === 'object') {
-        const v = value as Record<string, unknown>
-        if ('roll' in v) this.set(ATTITUDE_KEYS.roll, finiteNumber(v.roll), receivedAtMs)
-        if ('pitch' in v) this.set(ATTITUDE_KEYS.pitch, finiteNumber(v.pitch), receivedAtMs)
-      }
-      return
-    }
-    const battery = parseBatteryPath(path)
-    if (battery && this.wantsBattery(battery.id)) {
-      this.seenBatteries.add(battery.id)
-      this.set(path, finiteNumber(value), receivedAtMs)
-    }
-  }
-
-  onTimedOut(path: string): void {
-    const keys = path === ATTITUDE_PATH ? Object.values(ATTITUDE_KEYS) : [path]
-    for (const k of keys) this.cells.delete(k)
-  }
-
-  takeRecord(now: Date, monoNowMs: number): SampleRecord {
-    const values: Record<string, RecordValue> = {}
-    const read = (key: string) => {
-      values[key] = this.fresh(key, monoNowMs)
-    }
-    SCALAR_PATHS.forEach(read)
-    read(POSITION_PATH)
-    read(ATTITUDE_KEYS.roll)
-    read(ATTITUDE_KEYS.pitch)
-    for (const id of this.batteryIdsToRecord()) {
-      for (const f of BATTERY_FIELDS) read(batteryKey(id, f))
-    }
-    return { ts: now.toISOString(), values }
-  }
-
-  private wantsBattery(id: string): boolean {
-    return this.configuredBatteries.size === 0 || this.configuredBatteries.has(id)
-  }
-
-  private batteryIdsToRecord(): string[] {
-    const ids = this.configuredBatteries.size > 0 ? [...this.configuredBatteries] : [...this.seenBatteries]
-    return ids.sort()
-  }
-
-  private set(key: string, value: RecordValue, at: number): void {
-    this.cells.set(key, { value, at })
-  }
-
-  private fresh(key: string, monoNowMs: number): RecordValue {
-    const cell = this.cells.get(key)
-    if (!cell) return null
-    if (monoNowMs - cell.at > this.opts.stalenessMs) return null
-    return cell.value
-  }
-}
-
-// ---------------------------------------------------------------------------
-// schemaVersion 2: interval aggregates
-// ---------------------------------------------------------------------------
-
 export type AggregateValue = LinearSummary | CircularSummary | Position | null
 
-export interface AggregateRecord {
+/** One interval record (schemaVersion 2, see openapi/ingest.yaml). */
+export interface SampleRecord {
   /** End of the interval, UTC ISO 8601 with milliseconds. */
   ts: string
   intervalSeconds: number
@@ -160,17 +44,35 @@ export interface AggregatingSamplerOptions {
 
 export const AGGREGATE_SCHEMA_VERSION = 2
 
+/**
+ * Sampling strategy. The queue, uploader and payload envelope only depend on
+ * this interface. A new record format must bump `schemaVersion`.
+ */
+export interface Sampler {
+  readonly schemaVersion: number
+  /** One value update for a self-vessel path. `receivedAtMs` is a monotonic time. */
+  onValue(path: string, value: unknown, receivedAtMs: number): void
+  /** Mark a path as timed out by the server (source stopped sending). */
+  onTimedOut(path: string): void
+  /** Add one sample of every fresh value. Called once per second (monotonic time). */
+  sample(monoNowMs: number): void
+  /** Record for the interval ending at `end`; starts the next interval. */
+  takeRecord(end: Date, monoNowMs: number): SampleRecord
+  /** Discard the current interval (e.g. no valid clock to stamp it with). */
+  reset(): void
+}
+
 type Accumulator = LinearAccumulator | CircularAccumulator
 
 /**
- * v2: keeps the latest value of each path (like the snapshot sampler) and, once
+ * v2: keeps the latest value of each path and, once
  * per second (`sample()`), adds every fresh value to that path's running summary.
  * `takeRecord()` turns the summaries into one record and starts a new interval.
  *
  * Sampling on a fixed clock instead of on every update gives every second the
  * same weight, whether a source sends at 10 Hz or 1 Hz.
  */
-export class AggregatingSampler {
+export class AggregatingSampler implements Sampler {
   readonly schemaVersion = AGGREGATE_SCHEMA_VERSION
   private readonly cells = new Map<string, Cell>()
   private readonly acc = new Map<string, Accumulator>()
@@ -232,19 +134,23 @@ export class AggregatingSampler {
   }
 
   /** Summaries of the interval ending at `end`; resets for the next interval. */
-  takeRecord(end: Date, monoNowMs: number): AggregateRecord {
+  takeRecord(end: Date, monoNowMs: number): SampleRecord {
     const values: Record<string, AggregateValue> = {}
     for (const key of this.numericKeys()) values[key] = this.acc.get(key)?.summary() ?? null
     values[POSITION_PATH] = this.fresh(POSITION_PATH, monoNowMs) as Position | null
-    const record: AggregateRecord = {
+    const record: SampleRecord = {
       ts: end.toISOString(),
       intervalSeconds: this.opts.intervalSeconds,
       samples: this.samples,
       values,
     }
+    this.reset()
+    return record
+  }
+
+  reset(): void {
     this.acc.clear()
     this.samples = 0
-    return record
   }
 
   /** Every numeric record key, in a stable order (scalars, attitude, batteries). */

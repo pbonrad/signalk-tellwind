@@ -5,7 +5,8 @@ export interface StatusInput {
   uploader: Readonly<UploaderState>
   pending: number
   waitingForClock: boolean
-  lastSnapshotAt: number | null
+  /** End of the last interval recorded. */
+  lastRecordAt: number | null
   /** Most recent GPS-vs-system clock difference, if known. */
   clockSkewMs: number | null
   /** Records dropped by the storage limit since start. */
@@ -40,16 +41,16 @@ export function formatStatus(s: StatusInput): StatusMessage {
     }
   }
   if (s.queueError) {
-    return { level: 'error', message: `Cannot store snapshot: ${s.queueError}. ${waiting}.` }
+    return { level: 'error', message: `Cannot store record: ${s.queueError}. ${waiting}.` }
   }
 
   const parts: string[] = []
   if (s.waitingForClock) {
-    parts.push('Waiting for valid clock (no snapshots until system time or GPS time is set)')
-  } else if (s.lastSnapshotAt !== null) {
-    parts.push(`Snapshot ${hhmm(s.lastSnapshotAt)}`)
+    parts.push('Waiting for valid clock (no records until system time or GPS time is set)')
+  } else if (s.lastRecordAt !== null) {
+    parts.push(`Recorded ${hhmm(s.lastRecordAt)}`)
   } else {
-    parts.push('Running, first snapshot pending')
+    parts.push('Running, first record at the end of this interval')
   }
 
   const u = s.uploader
