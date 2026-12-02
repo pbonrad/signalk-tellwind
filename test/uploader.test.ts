@@ -10,6 +10,9 @@ import type { SampleRecord } from '../src/sampler'
 import { backoffDelay, parseRetryAfter, redactUrl, Uploader, type UploaderOptions } from '../src/uploader'
 import { type MockIngestServer, startMockIngestServer } from './mock/mockIngestServer'
 
+// The plugin still sends v1 snapshots until the aggregating sampler is wired in (Phase 3).
+const V1_STOPGAP = { schemaVersions: [1] }
+
 const API_KEY = 'tw_secret_key_DO_NOT_LOG'
 const BOAT = 'urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d'
 const T0 = Date.UTC(2026, 11, 1, 10, 0)
@@ -50,7 +53,7 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-up-'))
   queue = new FileQueue(dir, { maxRecords: 1000 })
   await queue.init()
-  mock = await startMockIngestServer({ apiKey: API_KEY })
+  mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY })
   logs = []
 })
 
@@ -188,12 +191,12 @@ describe('Uploader — retry and backoff', () => {
     expect(last).toBe(5 * 60_000)
     expect(u.state.lastError).toMatch(/network error/)
     expect(await queue.count()).toBe(1)
-    mock = await startMockIngestServer({ apiKey: API_KEY }) // for afterEach
+    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY }) // for afterEach
   })
 
   it('honours Retry-After when longer than the backoff', async () => {
     await mock.close()
-    mock = await startMockIngestServer({ apiKey: API_KEY, mode: '503', retryAfterSeconds: 600 })
+    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY, mode: '503', retryAfterSeconds: 600 })
     await fill(1)
     const { u, now } = uploader()
     await u.drain()
@@ -276,7 +279,7 @@ describe('Uploader — 413 and 400/422', () => {
       sentAt: new Date(T0).toISOString(),
       records: [rec(0), rec(1), rec(2)],
     }).length
-    mock = await startMockIngestServer({ apiKey: API_KEY, maxBodyBytes: threeRecords })
+    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY, maxBodyBytes: threeRecords })
     await fill(8)
     const { u } = uploader({ batchSize: 8 })
     await u.drain()
@@ -288,7 +291,7 @@ describe('Uploader — 413 and 400/422', () => {
 
   it('413 on a single record moves it to rejected/ and continues', async () => {
     await mock.close()
-    mock = await startMockIngestServer({ apiKey: API_KEY, maxBodyBytes: 10 })
+    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY, maxBodyBytes: 10 })
     await fill(2)
     const { u } = uploader({ batchSize: 1 })
     await u.drain()

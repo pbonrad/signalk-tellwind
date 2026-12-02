@@ -6,6 +6,9 @@ import { createPlugin } from '../src/plugin'
 import { createFakeApp, type FakeApp } from './helpers/fakeApp'
 import { type MockIngestServer, startMockIngestServer } from './mock/mockIngestServer'
 
+// The plugin still sends v1 snapshots until the aggregating sampler is wired in (Phase 3).
+const V1_STOPGAP = { schemaVersions: [1] }
+
 const API_KEY = 'tw_e2e_secret_key'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -101,7 +104,7 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
   let fake: FakeApp
 
   beforeEach(async () => {
-    mock = await startMockIngestServer({ apiKey: API_KEY })
+    mock = await startMockIngestServer({ ...V1_STOPGAP, apiKey: API_KEY })
     fake = createFakeApp()
   })
   afterEach(async () => {

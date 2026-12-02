@@ -75,7 +75,15 @@ The server lives in a separate repo, `../tellwind-server`, which keeps a copy in
 `contract/ingest.yaml`. Any contract change must be made in both (and is a server change too).
 
 `POST {serverUrl}/api/v1/ingest`, `Authorization: Bearer <apiKey>`, optional
-`Content-Encoding: gzip`. Body `{ schemaVersion: 1, boatId, sentAt, records: [{ ts, values }] }`.
+`Content-Encoding: gzip`. Body `{ schemaVersion: 2, boatId, sentAt, records: [{ ts,
+intervalSeconds, samples, values }] }`. v1 (instant snapshots, plugin 0.1.0) is withdrawn;
+servers answer it with 422.
+- v2 values per path: linear `{avg, min, max, n}`, angles `{mean, spread, n}` (circular mean,
+  spread = 1 − R; COG seconds skipped while SOG < 0.15 m/s), position = latest fresh fix at
+  the boundary, `null` = no valid second. Sampled once per second; `ts` = interval end.
+- `test/contract.test.ts` validates against the YAML with Ajv (as the server does) and checks
+  that the mock's own record checks (`checkRecordV2`) agree. Dev deps ajv, ajv-formats, yaml
+  are test-only.
 - `boatId` = `app.selfId` as is (UUID or MMSI URN).
 - Idempotent on (boatId, ts); 200 `{accepted, duplicates}`.
 - 401/403 → stop uploading, `setPluginError`, wait for config change. 413 → halve batch.
@@ -153,3 +161,8 @@ batchSize (100), maxQueuedRecords (20000), gzip (true).
 ## Process
 Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 wiring/lifecycle →
 5 real-server check + README. Run tests and commit after each phase.
+
+v2 (aggregates, plugin 0.2.0), agreed 2026-12-02: 1 contract v2 + mock → 2 `AggregatingSampler`
+(pure, unit tests) → 3 wiring: 1 s tick, old v1 queue files → `rejected/`, remove
+`SnapshotSampler` and the mock's temporary `schemaVersions: [1]` stopgap (`V1_STOPGAP` in
+tests) → 4 real Signal K check, docs, 0.2.0. Publish only after the server accepts v2.

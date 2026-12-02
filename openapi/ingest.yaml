@@ -1,12 +1,30 @@
 openapi: 3.1.0
 info:
   title: Tellwind Ingest API
-  version: 1.0.0
+  version: 2.0.0
   summary: Upload endpoint for the Tellwind Logger Signal K plugin.
   description: |
-    The boat-side plugin (Tellwind Logger, `signalk-tellwind`) takes a snapshot of
-    selected Signal K values at a fixed interval, queues it locally, and uploads
-    queued records in batches whenever the server is reachable.
+    The boat-side plugin (Tellwind Logger, `signalk-tellwind`) summarises selected
+    Signal K values over a fixed interval (default 5 minutes) into one record, queues
+    it locally, and uploads queued records in batches whenever the server is reachable.
+
+    ## Records (schemaVersion 2)
+    The plugin reads the latest value of every path once per second. A second counts
+    for a path only if its value is fresh (updated within the plugin's staleness limit).
+    At each interval boundary the counted seconds are summarised:
+
+    - **Linear values** (speeds, depths, heel, pitch, battery values) → `{avg, min, max, n}`.
+    - **Angles** (headings, COG, wind angles and direction) → `{mean, spread, n}`. `mean`
+      is the circular mean (atan2 of the summed sines and cosines), so 350° and 10°
+      average to 0°. `spread` = 1 − R, where R is the mean resultant length: 0 = steady,
+      1 = no prevailing direction. COG seconds are skipped while SOG is below 0.15 m/s
+      (≈ 0.3 kn), where COG is noise.
+    - **Position** → the latest fresh fix at the interval boundary, `{latitude, longitude}`.
+
+    `n` is the number of seconds that counted for that value. A value with no valid
+    second in the interval is `null`. `ts` is the **end** of the interval, which covers
+    `(ts − intervalSeconds, ts]`; `samples` is the number of seconds actually sampled
+    (lower for the first record after a start).
 
     ## Idempotency
     A record is uniquely identified by **(boatId, ts)**. The server MUST store each
@@ -18,7 +36,8 @@ info:
     ## Units
     All values are raw Signal K SI units: m/s, radians, metres, volts, amperes,
     ratio 0–1. Position is in decimal degrees (WGS84). Conversion happens in the UI.
-    `null` means the value was missing or stale at snapshot time.
+    Angles: `environment.wind.angleApparent` and `angleTrueWater` in −π…π (negative =
+    port); headings, COG and `directionTrue` in 0…2π.
 
     ## Client retry behaviour (informative)
     | Response | Client behaviour |
@@ -30,9 +49,9 @@ info:
     | 429 / 5xx / network | Exponential backoff with jitter (30 s → 30 min), honours `Retry-After`. |
 
     ## Versioning
-    `schemaVersion` describes the record format. v1 = instantaneous snapshot values.
-    A future version may carry aggregates (avg/min/max); servers should reject
-    unknown versions with 422 rather than guess.
+    `schemaVersion` describes the record format. This contract is version 2 (interval
+    aggregates). Version 1 (instantaneous snapshots, plugin 0.1.0) is withdrawn. Servers
+    reject any other version with 422 rather than guess.
 servers:
   - url: https://tellwind.example.com
 security:
@@ -41,7 +60,7 @@ paths:
   /api/v1/ingest:
     post:
       operationId: ingest
-      summary: Upload a batch of snapshot records
+      summary: Upload a batch of interval records
       parameters:
         - name: Content-Encoding
           in: header
@@ -57,64 +76,70 @@ paths:
             schema:
               $ref: '#/components/schemas/IngestRequest'
             examples:
-              twoSnapshots:
-                summary: Two snapshots 5 minutes apart, two batteries
+              twoIntervals:
+                summary: Two 5-minute intervals, two batteries
                 description: |
                   Shown uncompressed; the plugin sends it with `Content-Encoding: gzip`.
-                  In the second record depth is null (sounder lost bottom / stale > 60 s).
+                  In the second interval the sounder lost the bottom after 3½ minutes
+                  (n = 210) and the depth below surface (calculated) stopped with it.
                   The starter battery monitor reports voltage only.
-                  Reading the values: angleApparent -0.785 rad = 45° to port;
-                  directionTrue 4.712 rad = wind from 270° (west); speedTrue 5.9 m/s ≈ 11.5 kn;
-                  roll 0.21 rad ≈ 12° heel to starboard; stateOfCharge 0.87 = 87 %.
+                  Reading the values: angleApparent mean -0.785 rad = 45° to port;
+                  directionTrue 4.712 rad = wind from 270° (west), spread 0.03 = steady;
+                  speedTrue avg 5.9 m/s ≈ 11.5 kn with gusts to 8.1 m/s ≈ 15.7 kn;
+                  roll max 0.31 rad ≈ 18° heel to starboard; stateOfCharge 0.87 = 87 %.
                 value:
-                  schemaVersion: 1
+                  schemaVersion: 2
                   boatId: urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d
                   sentAt: '2026-12-01T10:05:02.311Z'
                   records:
                     - ts: '2026-12-01T10:00:00.000Z'
+                      intervalSeconds: 300
+                      samples: 300
                       values:
-                        navigation.speedOverGround: 3.12
-                        navigation.speedThroughWater: 3.01
-                        environment.depth.belowSurface: 12.4
-                        environment.depth.belowTransducer: 11.9
-                        navigation.headingTrue: 1.571
-                        navigation.headingMagnetic: 1.623
-                        navigation.courseOverGroundTrue: 1.588
+                        navigation.speedOverGround: { avg: 3.12, min: 2.71, max: 4.05, n: 300 }
+                        navigation.speedThroughWater: { avg: 3.01, min: 2.66, max: 3.82, n: 300 }
+                        environment.depth.belowSurface: { avg: 12.4, min: 11.8, max: 13.1, n: 300 }
+                        environment.depth.belowTransducer: { avg: 11.9, min: 11.3, max: 12.6, n: 300 }
+                        navigation.headingTrue: { mean: 1.571, spread: 0.01, n: 300 }
+                        navigation.headingMagnetic: { mean: 1.623, spread: 0.01, n: 300 }
+                        navigation.courseOverGroundTrue: { mean: 1.588, spread: 0.02, n: 300 }
                         navigation.position: { latitude: 54.3233, longitude: 10.1394 }
-                        environment.wind.angleApparent: -0.785
-                        environment.wind.angleTrueWater: -1.134
-                        environment.wind.directionTrue: 4.712
-                        environment.wind.speedApparent: 7.8
-                        environment.wind.speedTrue: 5.9
-                        navigation.attitude.roll: 0.21
-                        navigation.attitude.pitch: -0.02
-                        electrical.batteries.house.voltage: 12.84
-                        electrical.batteries.house.current: -4.2
-                        electrical.batteries.house.capacity.stateOfCharge: 0.87
-                        electrical.batteries.starter.voltage: 12.71
+                        environment.wind.angleApparent: { mean: -0.785, spread: 0.02, n: 300 }
+                        environment.wind.angleTrueWater: { mean: -1.134, spread: 0.03, n: 300 }
+                        environment.wind.directionTrue: { mean: 4.712, spread: 0.03, n: 300 }
+                        environment.wind.speedApparent: { avg: 7.8, min: 6.1, max: 10.2, n: 300 }
+                        environment.wind.speedTrue: { avg: 5.9, min: 4.4, max: 8.1, n: 300 }
+                        navigation.attitude.roll: { avg: 0.21, min: 0.09, max: 0.31, n: 300 }
+                        navigation.attitude.pitch: { avg: -0.02, min: -0.09, max: 0.06, n: 300 }
+                        electrical.batteries.house.voltage: { avg: 12.84, min: 12.79, max: 12.88, n: 300 }
+                        electrical.batteries.house.current: { avg: -4.2, min: -6.8, max: -3.9, n: 300 }
+                        electrical.batteries.house.capacity.stateOfCharge: { avg: 0.87, min: 0.87, max: 0.88, n: 300 }
+                        electrical.batteries.starter.voltage: { avg: 12.71, min: 12.71, max: 12.72, n: 300 }
                         electrical.batteries.starter.current: null
                         electrical.batteries.starter.capacity.stateOfCharge: null
                     - ts: '2026-12-01T10:05:00.000Z'
+                      intervalSeconds: 300
+                      samples: 300
                       values:
-                        navigation.speedOverGround: 3.35
-                        navigation.speedThroughWater: 3.20
-                        environment.depth.belowSurface: null
-                        environment.depth.belowTransducer: null
-                        navigation.headingTrue: 1.602
-                        navigation.headingMagnetic: 1.654
-                        navigation.courseOverGroundTrue: 1.611
+                        navigation.speedOverGround: { avg: 3.35, min: 2.94, max: 4.40, n: 300 }
+                        navigation.speedThroughWater: { avg: 3.20, min: 2.85, max: 3.97, n: 300 }
+                        environment.depth.belowSurface: { avg: 14.2, min: 13.0, max: 15.9, n: 210 }
+                        environment.depth.belowTransducer: { avg: 13.7, min: 12.5, max: 15.4, n: 210 }
+                        navigation.headingTrue: { mean: 1.602, spread: 0.01, n: 300 }
+                        navigation.headingMagnetic: { mean: 1.654, spread: 0.01, n: 300 }
+                        navigation.courseOverGroundTrue: { mean: 1.611, spread: 0.02, n: 300 }
                         navigation.position: { latitude: 54.3241, longitude: 10.1462 }
-                        environment.wind.angleApparent: -0.802
-                        environment.wind.angleTrueWater: -1.151
-                        environment.wind.directionTrue: 4.745
-                        environment.wind.speedApparent: 8.3
-                        environment.wind.speedTrue: 6.2
-                        navigation.attitude.roll: 0.24
-                        navigation.attitude.pitch: -0.01
-                        electrical.batteries.house.voltage: 12.82
-                        electrical.batteries.house.current: -4.5
-                        electrical.batteries.house.capacity.stateOfCharge: 0.86
-                        electrical.batteries.starter.voltage: 12.71
+                        environment.wind.angleApparent: { mean: -0.802, spread: 0.02, n: 300 }
+                        environment.wind.angleTrueWater: { mean: -1.151, spread: 0.03, n: 300 }
+                        environment.wind.directionTrue: { mean: 4.745, spread: 0.04, n: 300 }
+                        environment.wind.speedApparent: { avg: 8.3, min: 6.4, max: 11.0, n: 300 }
+                        environment.wind.speedTrue: { avg: 6.2, min: 4.6, max: 8.7, n: 300 }
+                        navigation.attitude.roll: { avg: 0.24, min: 0.11, max: 0.35, n: 300 }
+                        navigation.attitude.pitch: { avg: -0.01, min: -0.08, max: 0.07, n: 300 }
+                        electrical.batteries.house.voltage: { avg: 12.82, min: 12.76, max: 12.86, n: 300 }
+                        electrical.batteries.house.current: { avg: -4.5, min: -7.1, max: -4.0, n: 300 }
+                        electrical.batteries.house.capacity.stateOfCharge: { avg: 0.86, min: 0.86, max: 0.87, n: 300 }
+                        electrical.batteries.starter.voltage: { avg: 12.71, min: 12.70, max: 12.71, n: 300 }
                         electrical.batteries.starter.current: null
                         electrical.batteries.starter.capacity.stateOfCharge: null
       responses:
@@ -163,6 +188,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+              example: { error: invalid, message: 'unsupported schemaVersion 1' }
         '429':
           description: Rate limited.
           headers:
@@ -198,7 +224,7 @@ components:
       properties:
         schemaVersion:
           type: integer
-          const: 1
+          const: 2
         boatId:
           type: string
           minLength: 1
@@ -218,49 +244,91 @@ components:
             $ref: '#/components/schemas/Record'
     Record:
       type: object
-      required: [ts, values]
+      required: [ts, intervalSeconds, samples, values]
       additionalProperties: false
       properties:
         ts:
           type: string
           format: date-time
-          description: UTC time of the snapshot, ISO 8601 with milliseconds. Unique per boatId.
+          description: |
+            UTC end of the interval, ISO 8601 with milliseconds, aligned to the interval
+            (e.g. 10:05:00.000Z). Unique per boatId.
+        intervalSeconds:
+          type: integer
+          minimum: 1
+          description: Interval length; the record covers `(ts − intervalSeconds, ts]`.
+        samples:
+          type: integer
+          minimum: 0
+          description: |
+            Seconds actually sampled in the interval. Equals `intervalSeconds` normally;
+            lower for the first record after the plugin starts.
         values:
           type: object
           description: |
-            Keyed by Signal K path. Known keys in schemaVersion 1:
+            Keyed by Signal K path. Known keys in schemaVersion 2:
 
-            | Key | Unit |
-            |---|---|
-            | navigation.speedOverGround | m/s |
-            | navigation.speedThroughWater | m/s |
-            | environment.depth.belowSurface | m |
-            | environment.depth.belowTransducer | m |
-            | navigation.headingTrue | rad |
-            | navigation.headingMagnetic | rad |
-            | navigation.courseOverGroundTrue | rad |
-            | navigation.position | Position object |
-            | environment.wind.angleApparent | rad |
-            | environment.wind.angleTrueWater | rad |
-            | environment.wind.directionTrue | rad |
-            | environment.wind.speedApparent | m/s |
-            | environment.wind.speedTrue | m/s |
-            | navigation.attitude.roll | rad |
-            | navigation.attitude.pitch | rad |
-            | electrical.batteries.{id}.voltage | V |
-            | electrical.batteries.{id}.current | A |
-            | electrical.batteries.{id}.capacity.stateOfCharge | ratio 0–1 |
+            | Key | Shape | Unit |
+            |---|---|---|
+            | navigation.speedOverGround | Linear | m/s |
+            | navigation.speedThroughWater | Linear | m/s |
+            | environment.depth.belowSurface | Linear | m |
+            | environment.depth.belowTransducer | Linear | m |
+            | navigation.headingTrue | Circular | rad |
+            | navigation.headingMagnetic | Circular | rad |
+            | navigation.courseOverGroundTrue | Circular | rad |
+            | navigation.position | Position | deg |
+            | environment.wind.angleApparent | Circular | rad |
+            | environment.wind.angleTrueWater | Circular | rad |
+            | environment.wind.directionTrue | Circular | rad |
+            | environment.wind.speedApparent | Linear | m/s |
+            | environment.wind.speedTrue | Linear | m/s |
+            | navigation.attitude.roll | Linear | rad |
+            | navigation.attitude.pitch | Linear | rad |
+            | electrical.batteries.{id}.voltage | Linear | V |
+            | electrical.batteries.{id}.current | Linear | A |
+            | electrical.batteries.{id}.capacity.stateOfCharge | Linear | ratio 0–1 |
 
-            Servers should store unknown keys rather than reject them, so the
-            plugin can add paths without a server release.
+            `null` = no valid second in the interval. Servers should store unknown keys
+            rather than reject them, so the plugin can add paths without a server release.
           additionalProperties:
             oneOf:
-              - type: number
               - type: 'null'
+              - $ref: '#/components/schemas/Linear'
+              - $ref: '#/components/schemas/Circular'
               - $ref: '#/components/schemas/Position'
+    Linear:
+      type: object
+      description: Summary of a linear value over the interval. `min ≤ avg ≤ max`.
+      required: [avg, min, max, n]
+      additionalProperties: false
+      properties:
+        avg: { type: number, description: Arithmetic mean of the counted seconds. }
+        min: { type: number }
+        max: { type: number }
+        n: { type: integer, minimum: 1, description: Seconds that counted. }
+    Circular:
+      type: object
+      description: Summary of an angle over the interval (radians).
+      required: [mean, spread, n]
+      additionalProperties: false
+      properties:
+        mean:
+          type: number
+          minimum: -3.1416
+          maximum: 6.2832
+          description: Circular mean; −π…π for wind angles, 0…2π otherwise.
+        spread:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: 1 − mean resultant length. 0 = steady, 1 = no prevailing direction.
+        n: { type: integer, minimum: 1, description: Seconds that counted. }
     Position:
       type: object
+      description: Latest fresh fix at the end of the interval.
       required: [latitude, longitude]
+      additionalProperties: false
       properties:
         latitude: { type: number, minimum: -90, maximum: 90 }
         longitude: { type: number, minimum: -180, maximum: 180 }

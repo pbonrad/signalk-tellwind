@@ -1,6 +1,8 @@
 /**
- * Mock Tellwind ingest server implementing openapi/ingest.yaml, with a
- * switchable failure mode. Used by tests and by `npm run mock-server`.
+ * Mock Tellwind ingest server implementing openapi/ingest.yaml (schemaVersion 2),
+ * with a switchable failure mode. Used by tests and by `npm run mock-server`.
+ * Records are checked like a real server would (422 on a wrong shape), so plugin
+ * bugs show up here; the authoritative schema test is test/contract.test.ts.
  *
  * Self-contained and limited to erasable TypeScript syntax so Node can run it
  * directly (type stripping) without a build step.
@@ -20,7 +22,86 @@ export type MockMode = (typeof MODES)[number]
 export interface MockRecord {
   boatId: string
   ts: string
+  intervalSeconds?: number
+  samples?: number
   values: Record<string, unknown>
+}
+
+/** Value shape per known key in schemaVersion 2 (batteries matched by suffix). */
+const CIRCULAR_KEYS = new Set([
+  'navigation.headingTrue',
+  'navigation.headingMagnetic',
+  'navigation.courseOverGroundTrue',
+  'environment.wind.angleApparent',
+  'environment.wind.angleTrueWater',
+  'environment.wind.directionTrue',
+])
+const LINEAR_KEYS = new Set([
+  'navigation.speedOverGround',
+  'navigation.speedThroughWater',
+  'environment.depth.belowSurface',
+  'environment.depth.belowTransducer',
+  'environment.wind.speedApparent',
+  'environment.wind.speedTrue',
+  'navigation.attitude.roll',
+  'navigation.attitude.pitch',
+])
+const BATTERY_KEY = /^electrical\.batteries\.[^.]+\.(voltage|current|capacity\.stateOfCharge)$/
+
+type Shape = 'linear' | 'circular' | 'position'
+
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const isCount = (x: unknown, min: number): boolean => Number.isInteger(x) && (x as number) >= min
+const hasOnly = (o: object, keys: string[]): boolean => Object.keys(o).every((k) => keys.includes(k))
+
+function shapeOf(v: unknown): Shape | 'invalid' {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return 'invalid'
+  const o = v as Record<string, unknown>
+  if ('avg' in o) {
+    const ok =
+      hasOnly(o, ['avg', 'min', 'max', 'n']) && isNum(o.avg) && isNum(o.min) && isNum(o.max) && isCount(o.n, 1) &&
+      o.min <= o.avg + 1e-9 && o.avg <= o.max + 1e-9
+    return ok ? 'linear' : 'invalid'
+  }
+  if ('mean' in o) {
+    const ok =
+      hasOnly(o, ['mean', 'spread', 'n']) && isNum(o.mean) && o.mean >= -3.1416 && o.mean <= 6.2832 &&
+      isNum(o.spread) && o.spread >= 0 && o.spread <= 1 && isCount(o.n, 1)
+    return ok ? 'circular' : 'invalid'
+  }
+  if ('latitude' in o) {
+    const ok =
+      hasOnly(o, ['latitude', 'longitude']) && isNum(o.latitude) && Math.abs(o.latitude) <= 90 &&
+      isNum(o.longitude) && Math.abs(o.longitude) <= 180
+    return ok ? 'position' : 'invalid'
+  }
+  return 'invalid'
+}
+
+function expectedShape(key: string): Shape | undefined {
+  if (key === 'navigation.position') return 'position'
+  if (CIRCULAR_KEYS.has(key)) return 'circular'
+  if (LINEAR_KEYS.has(key) || BATTERY_KEY.test(key)) return 'linear'
+  return undefined // unknown key: any valid shape is stored
+}
+
+/** Returns an error message, or null if the record is valid for schemaVersion 2. */
+export function checkRecordV2(r: unknown): string | null {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return 'record must be an object'
+  const rec = r as Record<string, unknown>
+  if (!hasOnly(rec, ['ts', 'intervalSeconds', 'samples', 'values'])) return 'record has unknown fields'
+  if (typeof rec.ts !== 'string' || Number.isNaN(Date.parse(rec.ts))) return 'ts must be a date-time'
+  if (!isCount(rec.intervalSeconds, 1)) return 'intervalSeconds must be an integer >= 1'
+  if (!isCount(rec.samples, 0)) return 'samples must be an integer >= 0'
+  if (!rec.values || typeof rec.values !== 'object' || Array.isArray(rec.values)) return 'values must be an object'
+  for (const [key, v] of Object.entries(rec.values)) {
+    if (v === null) continue
+    const shape = shapeOf(v)
+    if (shape === 'invalid') return `${key}: invalid value ${JSON.stringify(v)}`
+    const want = expectedShape(key)
+    if (want && want !== shape) return `${key}: expected ${want}, got ${shape}`
+  }
+  return null
 }
 
 export interface MockRequestLog {
@@ -50,6 +131,11 @@ export interface MockOptions {
   /** Respond 413 above this many (decompressed) bytes. */
   maxBodyBytes?: number
   retryAfterSeconds?: number
+  /**
+   * Accepted schemaVersions (default [2]). Version 1 is withdrawn; [1] is only a
+   * stopgap for tests of the old snapshot sampler until it is replaced.
+   */
+  schemaVersions?: number[]
 }
 
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
@@ -73,6 +159,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
   const records = new Map<string, MockRecord>()
   const requests: MockRequestLog[] = []
   const retryAfter = String(opts.retryAfterSeconds ?? 1)
+  const versions = opts.schemaVersions ?? [2]
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -127,24 +214,33 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
       } catch {
         return reply(400, { error: 'bad_json' })
       }
-      if (mode === '422' || body.schemaVersion !== 1) {
+      if (mode === '422' || !versions.includes(body.schemaVersion as number)) {
         return reply(422, { error: 'invalid', message: `unsupported schemaVersion ${String(body.schemaVersion)}` })
       }
-      if (typeof body.boatId !== 'string' || !Array.isArray(body.records) || body.records.length === 0) {
+      if (typeof body.boatId !== 'string' || body.boatId === '' || !Array.isArray(body.records) || body.records.length === 0) {
         return reply(422, { error: 'invalid', message: 'boatId and non-empty records required' })
+      }
+      if (body.records.length > 1000) return reply(413, { error: 'too_large', message: 'max 1000 records' })
+
+      // Validate the whole batch first: it is stored completely or not at all.
+      for (const r of body.records as unknown[]) {
+        const problem =
+          body.schemaVersion === 2
+            ? checkRecordV2(r)
+            : typeof (r as { ts?: unknown })?.ts === 'string' && typeof (r as { values?: unknown })?.values === 'object'
+              ? null
+              : 'record needs ts and values'
+        if (problem) return reply(422, { error: 'invalid', message: problem })
       }
 
       let accepted = 0
       let duplicates = 0
-      for (const r of body.records as Array<{ ts?: unknown; values?: unknown }>) {
-        if (typeof r?.ts !== 'string' || !r.values || typeof r.values !== 'object') {
-          return reply(422, { error: 'invalid', message: 'record needs ts and values' })
-        }
+      for (const r of body.records as MockRecord[]) {
         const key = `${body.boatId}|${r.ts}`
         if (records.has(key)) {
           duplicates++
         } else {
-          records.set(key, { boatId: body.boatId, ts: r.ts, values: r.values as Record<string, unknown> })
+          records.set(key, { ...r, boatId: body.boatId })
           accepted++
         }
       }
