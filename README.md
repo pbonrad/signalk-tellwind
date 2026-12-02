@@ -149,8 +149,9 @@ The upload contract is specified in [`openapi/ingest.yaml`](openapi/ingest.yaml)
 ```sh
 npm install
 npm run build        # TypeScript → dist/
-npm test             # unit + end-to-end tests (vitest)
+npm test             # unit + end-to-end tests (vitest, Node >= 22)
 npm run typecheck
+npm run check:contract   # upload contract still matches the Tellwind server's copy
 ```
 
 ### Mock ingest server

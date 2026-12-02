@@ -31,6 +31,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:contract": "node scripts/contract-sync.mjs",
     "mock-server": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/mock-server.mjs",
     "prepack": "npm run build"
   },

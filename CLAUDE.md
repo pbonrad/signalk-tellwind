@@ -17,7 +17,9 @@ queued records over HTTPS when the server is reachable, deleting them after a 2x
 npm install
 npm run build        # tsc → dist/
 npm run typecheck    # src + tests
-npm test             # vitest run
+npm test             # vitest run (Node >= 22)
+npm run check:contract [-- --remote|--local]   # openapi/ingest.yaml == server's contract/ingest.yaml
+node scripts/smoke-node18.cjs                  # built dist/ on any Node: start, upload, stop
 npm run mock-server -- --port 3999 --key test-key [--mode ok]   # Node >= 22.18
 curl -X POST 'http://127.0.0.1:3999/__mode?mode=500'  # ok|401|403|413|422|429|500|503|flaky|drop
 curl http://127.0.0.1:3999/__records
@@ -111,6 +113,15 @@ config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
   install scripts. `files`: dist/, openapi/, README.md.
 - Install: App Store / `npm install signalk-tellwind` / tarball (`npm pack`) / `npm link`, in
   `~/.signalk` (Venus OS Large: `/data/conf/signalk`).
+
+## CI and dependencies
+`.github/workflows/ci.yml`: typecheck, contract check (against tellwind-server main), tests and
+build on Node 22 and 24; then `scripts/smoke-node18.cjs` runs the built plugin on Node 18
+(the supported floor; vitest itself needs Node >= 22).
+`.github/dependabot.yml`: weekly npm and Actions updates, grouped, 14-day cooldown, no
+@types/node majors. Same setup style as tellwind-server.
+GitHub rulesets on main: "no force push or deletion" (never rewrite pushed history) and
+"CI must pass" (admins bypass, so direct pushes work).
 
 ## Hard constraints
 - Never crash on missing/odd data: missing or stale (> `stalenessSeconds`, by local

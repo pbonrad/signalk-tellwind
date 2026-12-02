@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, contract, tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+
+      - name: Upload contract matches the server (tellwind-server, main)
+        run: npm run check:contract -- --remote
+
+      - run: npm test
+      - run: npm run build
+
+      - name: Keep the build for the Node 18 check
+        if: matrix.node == 24
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          retention-days: 1
+
+  node18:
+    # vitest needs Node >= 22, but the plugin promises Node >= 18 (Venus OS, older Pi images):
+    # load the built plugin there and check it starts and stops.
+    name: Plugin loads on Node 18
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 18
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: node scripts/smoke-node18.cjs
