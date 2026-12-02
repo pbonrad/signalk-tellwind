@@ -26,6 +26,27 @@ export const SCALAR_PATHS = [
   'environment.wind.speedTrue', // m/s, TWS (spec has no speedTrueWater)
 ] as const
 
+/** Angles: averaged as directions (circular mean) in schemaVersion 2. */
+export const CIRCULAR_PATHS: ReadonlySet<string> = new Set([
+  'navigation.headingTrue',
+  'navigation.headingMagnetic',
+  'navigation.courseOverGroundTrue',
+  'environment.wind.angleApparent',
+  'environment.wind.angleTrueWater',
+  'environment.wind.directionTrue',
+])
+
+/** Angles relative to the bow, reported in −π…π (negative = port); others in 0…2π. */
+export const SIGNED_ANGLE_PATHS: ReadonlySet<string> = new Set([
+  'environment.wind.angleApparent',
+  'environment.wind.angleTrueWater',
+])
+
+export const SOG_PATH = 'navigation.speedOverGround'
+export const COG_PATH = 'navigation.courseOverGroundTrue'
+/** Below this SOG (m/s, ≈ 0.3 kn) COG is GPS noise and is not averaged. */
+export const COG_MIN_SOG = 0.15
+
 /** `navigation.attitude` is one object {roll, pitch, yaw}; we record two parts. */
 export const ATTITUDE_PATH = 'navigation.attitude'
 export const ATTITUDE_KEYS = {

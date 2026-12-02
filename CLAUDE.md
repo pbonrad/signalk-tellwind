@@ -34,6 +34,8 @@ reply — use it to test idempotent resends.
 | `src/config.ts` | JSON Schema, defaults, `parseConfig` (never throws) |
 | `src/paths.ts` | path table, battery path parsing, value extractors |
 | `src/sampler.ts` | `Sampler` interface + `SnapshotSampler` (latest-value cache, staleness) |
+| `src/aggregate.ts` | v2 math: `LinearAccumulator`, `CircularAccumulator`, `round4` (4 decimals) |
+| `src/sampler.ts` (v2) | `AggregatingSampler`: latest-value cache + `sample()` once per second → `takeRecord()` |
 | `src/clock.ts` | `ClockGate` (floor date / GPS time), `loadBuildFloor` |
 | `src/subscription.ts` | `subscribe()` on vessels.self, `handleDelta()` routing |
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
