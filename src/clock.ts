@@ -8,7 +8,7 @@ import * as path from 'node:path'
  */
 
 /** Used when dist/build-info.json is missing (tests, dev). Bump on release. */
-export const FALLBACK_FLOOR = '2026-12-01T00:00:00.000Z'
+export const FALLBACK_FLOOR = '2026-12-02T00:00:00.000Z'
 
 /** Warn when system and GPS time differ by more than this. */
 export const SKEW_WARN_MS = 5 * 60 * 1000

@@ -104,7 +104,7 @@ export const schema = {
       title: 'Max stored records',
       description:
         'Upper limit for records kept on this device while offline. When it is reached, the oldest records are deleted. ' +
-        'Default 20000 (about 70 days at a 5-minute interval, roughly 20 MB).',
+        'Default 20000 (about 70 days at a 5-minute interval, up to about 80 MB on disk).',
       default: DEFAULTS.maxQueuedRecords,
       minimum: 10,
       maximum: 1000000,

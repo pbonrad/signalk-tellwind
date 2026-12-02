@@ -1,6 +1,6 @@
 {
   "name": "signalk-tellwind",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Boat-side logger for Tellwind (follow the boat). Records a snapshot of navigation, wind, depth, attitude and battery data every few minutes and uploads it to your Tellwind server. Works offline and catches up when a connection is available.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

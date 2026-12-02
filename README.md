@@ -1,41 +1,53 @@
 # Tellwind Logger (`signalk-tellwind`)
 
 Boat-side logger for **Tellwind: follow the boat**. A [Signal K](https://signalk.org) server
-plugin that records a snapshot of navigation, wind, depth, attitude and battery data every few
-minutes and uploads it to your Tellwind server. It works offline and catches up when a
-connection is available.
+plugin that records navigation, wind, depth, attitude and battery data and uploads it to your
+Tellwind server. Every few minutes it stores the average, minimum and maximum of each value,
+so gusts, the deepest heel and the lowest battery voltage are not lost between records. It
+works offline and catches up when a connection is available.
 
 - Runs on a Raspberry Pi or a Victron Cerbo GX (Venus OS Large). No native modules, no runtime
   dependencies.
-- Stores snapshots on the device until the server confirms them, then deletes them.
+- Stores records on the device until the server confirms them, then deletes them.
 - Survives power cuts, restarts and long periods offline (up to a configurable limit).
 
 ## What is recorded
 
-One record every *Interval* minutes. Values are raw Signal K SI units; the Tellwind web app
-converts them for display. A value is empty (`null`) when it was not received within the
-staleness limit, for example because an instrument is switched off.
+The plugin reads the current value of each path once per second. Every *Interval* minutes it
+stores one record that summarises those seconds:
 
-| Value | Signal K path | Unit |
-|---|---|---|
-| Speed over ground (SOG) | `navigation.speedOverGround` | m/s |
-| Speed through water (STW) | `navigation.speedThroughWater` | m/s |
-| Depth below surface | `environment.depth.belowSurface` | m |
-| Depth below transducer | `environment.depth.belowTransducer` | m |
-| Heading true | `navigation.headingTrue` | rad |
-| Heading magnetic | `navigation.headingMagnetic` | rad |
-| Course over ground (COG) | `navigation.courseOverGroundTrue` | rad |
-| Position | `navigation.position` | degrees (lat/lon) |
-| Apparent wind angle (AWA) | `environment.wind.angleApparent` | rad |
-| True wind angle (TWA) | `environment.wind.angleTrueWater` | rad |
-| True wind direction (TWD) | `environment.wind.directionTrue` | rad |
-| Apparent wind speed (AWS) | `environment.wind.speedApparent` | m/s |
-| True wind speed (TWS) | `environment.wind.speedTrue` | m/s |
-| Heel | `navigation.attitude` → roll | rad |
-| Pitch | `navigation.attitude` → pitch | rad |
-| Battery voltage | `electrical.batteries.<id>.voltage` | V |
-| Battery current | `electrical.batteries.<id>.current` | A |
-| Battery state of charge | `electrical.batteries.<id>.capacity.stateOfCharge` | 0–1 |
+- **Speeds, depths, heel, pitch, battery values:** average, minimum and maximum.
+- **Headings, course and wind angles:** the average direction and how steady it was
+  (`spread`: 0 = steady, 1 = all over the place, e.g. during a tack). Directions are averaged
+  as directions, so 350° and 10° give 0°, not 180°. COG is left out while the boat moves
+  slower than 0.3 kn, where it is only GPS noise.
+- **Position:** the position at the end of the interval.
+
+Each value also carries `n`, the number of seconds it was available. A second counts only
+if the value was updated within the staleness limit; a value with no such second in the
+interval is empty (`null`), for example because an instrument was switched off. Values are
+raw Signal K SI units; the Tellwind web app converts them for display.
+
+| Value | Signal K path | Unit | Recorded as |
+|---|---|---|---|
+| Speed over ground (SOG) | `navigation.speedOverGround` | m/s | avg, min, max |
+| Speed through water (STW) | `navigation.speedThroughWater` | m/s | avg, min, max |
+| Depth below surface | `environment.depth.belowSurface` | m | avg, min, max |
+| Depth below transducer | `environment.depth.belowTransducer` | m | avg, min, max |
+| Heading true | `navigation.headingTrue` | rad | direction, spread |
+| Heading magnetic | `navigation.headingMagnetic` | rad | direction, spread |
+| Course over ground (COG) | `navigation.courseOverGroundTrue` | rad | direction, spread |
+| Position | `navigation.position` | degrees (lat/lon) | at the end of the interval |
+| Apparent wind angle (AWA) | `environment.wind.angleApparent` | rad | direction, spread |
+| True wind angle (TWA) | `environment.wind.angleTrueWater` | rad | direction, spread |
+| True wind direction (TWD) | `environment.wind.directionTrue` | rad | direction, spread |
+| Apparent wind speed (AWS) | `environment.wind.speedApparent` | m/s | avg, min, max |
+| True wind speed (TWS) | `environment.wind.speedTrue` | m/s | avg, min, max (max = gusts) |
+| Heel | `navigation.attitude` → roll | rad | avg, min, max |
+| Pitch | `navigation.attitude` → pitch | rad | avg, min, max |
+| Battery voltage | `electrical.batteries.<id>.voltage` | V | avg, min, max |
+| Battery current | `electrical.batteries.<id>.current` | A | avg, min, max |
+| Battery state of charge | `electrical.batteries.<id>.capacity.stateOfCharge` | 0–1 | avg, min, max |
 
 ### Calculated values
 
@@ -84,17 +96,21 @@ cd ~/.signalk && npm link signalk-tellwind
 
 Restart Signal K after installing, then open *Server → Plugin Config → Tellwind Logger*.
 
+**Upgrading from 0.1.0:** version 0.2.0 sends averages instead of single readings
+(upload format `schemaVersion 2`) and needs a Tellwind server that supports it. Records still
+queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
+
 ## Configuration
 
 | Setting | Default | Meaning |
 |---|---|---|
 | Server URL | — | Base address of your Tellwind server, e.g. `https://tellwind.example.com`. Must use https. |
 | API key | — | The key issued by your Tellwind server for this boat. Sent with every upload, never written to logs. |
-| Interval (minutes) | 5 | How often a snapshot is taken (about 290 records per day at 5). |
+| Interval (minutes) | 5 | Length of one record; values are averaged over this time (about 290 records per day at 5). |
 | Battery IDs | empty | Battery ids as shown under `electrical.batteries` in the Data Browser (e.g. `house`, `starter`, `0`). Empty = every battery found. |
-| Staleness limit (seconds) | 60 | A value not updated within this time is recorded as empty. |
+| Staleness limit (seconds) | 60 | A value not updated within this time stops counting towards the average (e.g. instrument switched off). |
 | Upload batch size | 100 | Max records per upload request. Only matters when catching up. Lower it (25–50) for very weak connections. |
-| Max stored records | 20000 | Limit for records kept while offline (about 70 days at 5 min, roughly 20 MB). The oldest are deleted first. |
+| Max stored records | 20000 | Limit for records kept while offline (about 70 days at 5 min, up to about 80 MB on disk). The oldest are deleted first. |
 | Compress uploads (gzip) | on | Turn off only if your server does not support it. |
 
 The boat is identified by its Signal K vessel id (*Server → Settings → Vessel*: UUID or MMSI).
@@ -106,20 +122,21 @@ The plugin status line in *Plugin Config* (and on the dashboard) shows what is h
 
 | Message | Meaning / what to do |
 |---|---|
-| `Snapshot 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting` | All good. |
-| `Running, first snapshot pending` | Just started; the first snapshot is taken at the next whole interval (e.g. 10:05). |
+| `Recorded 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting` | All good. |
+| `Running, first record at the end of this interval` | Just started; the first record is stored at the next whole interval (e.g. 10:05) and covers only the time since the start. |
 | `Upload failing: network error (ENOTFOUND) …; retry 10:12 UTC · 12 records waiting` | No connection or server down. Records are kept and sent automatically later. Nothing to do. |
 | `Upload failing: HTTP 404 — check the server URL` | The URL is wrong. |
 | `Server rejected API key (401) — update the key in plugin config` (error) | Uploads are paused. Enter the correct key and save; queued records are sent right away. |
-| `Waiting for valid clock` | The device clock is not set yet (e.g. after a cold boot without internet). Snapshots start once system time or GPS time is available. |
+| `Waiting for valid clock` | The device clock is not set yet (e.g. after a cold boot without internet). Records start once system time or GPS time is available. |
 | `Warning: system clock differs from GPS by N min` | Record times come from the system clock. Fix time sync (NTP, or a GPS time plugin). |
 | `N oldest records dropped (storage limit)` | Offline long enough to hit *Max stored records*. |
 | `N records refused by server (see queue/rejected)` | The server permanently refused some records (bad data or incompatible version). They are kept in the `rejected` folder for inspection. |
-| `Cannot store snapshot: ENOSPC` (error) | The device storage is full. |
+| `Cannot store record: ENOSPC` (error) | The device storage is full. |
 
 ## How it works
 
-1. The plugin subscribes to the paths above and keeps the latest value of each.
+1. The plugin subscribes to the paths above and keeps the latest value of each. Once per
+   second it adds every fresh value to the running average, minimum and maximum.
 2. At every whole interval (10:00, 10:05, …) it writes one record to its local queue in
    `~/.signalk/plugin-config-data/signalk-tellwind/queue/` (one small JSON file per record,
    written atomically so a power cut cannot corrupt it).

@@ -115,7 +115,10 @@ install of the plugin, `intervalMinutes: 1`, mock server on 3999, `--sample-n2k-
 Verified with signalk-server 2.37.0: queue lives in `<configDir>/plugin-config-data/signalk-tellwind/queue/`;
 sample data fills SOG, STW, belowTransducer, headingTrue, COG, position, AWA, AWS, battery `1`
 (voltage, current). Its `navigation.datetime` is from 2014 and is correctly ignored by the
-clock gate. Plugin status is readable at `GET /skServer/plugins` (`statusMessage`); saving
+clock gate. v2 checked 2026-12-02 (0.2.0, 1-min interval): first record partial (samples 55),
+then 60; battery `1` appears ~35 s after start (n 20 in the first record); belowTransducer
+in the sample swings 32–71 m. `sample()` costs ~2 µs (Mac); record ≈ 2 KB, ≈ 0.4 KB gzipped.
+Plugin status is readable at `GET /skServer/plugins` (`statusMessage`); saving
 config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
 
 ## Packaging
