@@ -1,6 +1,6 @@
 {
   "name": "signalk-tellwind",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Logs your boat's position, speed, wind, depth, heel and batteries and uploads them to your own Tellwind server: a live dashboard, automatic tracks and trips, and share links so family and friends can follow along. Works offline and catches up when the boat is back online.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
