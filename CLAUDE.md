@@ -125,7 +125,14 @@ config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
 - License: Apache-2.0 (`LICENSE` is the verbatim apache.org text; copyright line lives in
   `NOTICE`). Both are in the `files` whitelist.
 - Build runs on `prepack` (not `prepare`): consumers install the prebuilt `dist/` and need no
-  install scripts. `files`: dist/, openapi/, README.md.
+  install scripts. `files`: dist/, openapi/, docs/ (only the Appstore icon), README.md.
+- Appstore metadata in `package.json` → `signalk`: `displayName`, `appIcon` (must be inside the
+  package), `screenshots` (absolute URLs to tellwind-server's `docs/screenshots/*.png` on main, so
+  the package stays small and the pictures current; renaming them there breaks these links),
+  `recommends: signalk-derived-data` (true wind, depth below surface). The Appstore shows npm's
+  `description`, so it must say what Tellwind is.
+- `.github/workflows/signalk-ci.yml` calls Signal K's shared plugin CI (Linux x64/arm64, macOS,
+  Windows, Node 22–26, real Signal K install): the Appstore's test indicator.
 - Install: App Store / `npm install signalk-tellwind` / tarball (`npm pack`) / `npm link`, in
   `~/.signalk` (Venus OS Large: `/data/conf/signalk`).
 

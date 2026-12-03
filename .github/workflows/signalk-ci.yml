@@ -1,0 +1,22 @@
+# Signal K's shared plugin CI: tests on Linux (x64, arm64 like a Raspberry Pi), macOS and Windows
+# with Node 22, 24 and 26, then installs the plugin into a real Signal K server. The Signal K
+# Appstore shows the result on the plugin's Indicators tab.
+name: SignalK Plugin CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signalk:
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    with:
+      test-command: npm test
+      build-command: npm run build
+      enable-signalk-integration: true
+      signalk-server-versions: '["latest"]'

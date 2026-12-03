@@ -1,7 +1,7 @@
 {
   "name": "signalk-tellwind",
   "version": "0.2.0",
-  "description": "Boat-side logger for Tellwind (follow the boat). Records a snapshot of navigation, wind, depth, attitude and battery data every few minutes and uploads it to your Tellwind server. Works offline and catches up when a connection is available.",
+  "description": "Logs your boat's position, speed, wind, depth, heel and batteries and uploads them to your own Tellwind server: a live dashboard, automatic tracks and trips, and share links so family and friends can follow along. Works offline and catches up when the boat is back online.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -9,14 +9,32 @@
     "openapi/",
     "README.md",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "docs/"
   ],
   "keywords": [
     "signalk-node-server-plugin",
     "signalk-category-cloud",
     "signalk-category-utility",
-    "tellwind"
+    "tellwind",
+    "sailing",
+    "boat-tracking",
+    "logbook",
+    "gps-tracking",
+    "self-hosted"
   ],
+  "signalk": {
+    "displayName": "Tellwind Logger",
+    "appIcon": "docs/icon.png",
+    "screenshots": [
+      "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/dashboard-desktop-light.png",
+      "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/share-phone-light.png",
+      "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/trip-desktop-light.png"
+    ],
+    "recommends": [
+      "signalk-derived-data"
+    ]
+  },
   "homepage": "https://github.com/pbonrad/signalk-tellwind#readme",
   "repository": {
     "type": "git",

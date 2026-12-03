@@ -1,10 +1,20 @@
 # Tellwind Logger (`signalk-tellwind`)
 
-Boat-side logger for **Tellwind: follow the boat**. A [Signal K](https://signalk.org) server
-plugin that records navigation, wind, depth, attitude and battery data and uploads it to your
-Tellwind server. Every few minutes it stores the average, minimum and maximum of each value,
-so gusts, the deepest heel and the lowest battery voltage are not lost between records. It
-works offline and catches up when a connection is available.
+[![CI](https://github.com/pbonrad/signalk-tellwind/actions/workflows/ci.yml/badge.svg)](https://github.com/pbonrad/signalk-tellwind/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/signalk-tellwind)](https://www.npmjs.com/package/signalk-tellwind)
+[![License](https://img.shields.io/github/license/pbonrad/signalk-tellwind)](LICENSE)
+
+The boat side of **[Tellwind: follow the boat](https://github.com/pbonrad/tellwind-server)**, a
+live dashboard and logbook for your boat on your own server. This [Signal K](https://signalk.org)
+plugin records your boat's position, speed, wind, depth, heel and batteries and uploads them to
+your Tellwind server. The server turns them into a live dashboard, automatic tracks, trips, and
+share links so family and friends can follow along.
+
+![The Tellwind dashboard: the boat under way, wind instrument, conditions and the track so far](https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/dashboard-desktop-light.png)
+
+Every few minutes the plugin stores the average, minimum and maximum of each value, so gusts,
+the deepest heel and the lowest battery voltage are not lost between records. It works offline
+and catches up when a connection is available.
 
 - Runs on a Raspberry Pi or a Victron Cerbo GX (Venus OS Large). No native modules, no runtime
   dependencies.
@@ -61,12 +71,25 @@ directly. Install a plugin that calculates them, such as
 Without it these values stay empty; everything else still works. *Depth below transducer* is
 recorded as a raw backup.
 
+## Getting started
+
+1. **A Tellwind server.** The plugin uploads to a server you run yourself, on a small VPS or a
+   home server with Docker. Set it up with the
+   [installation guide of tellwind-server](https://github.com/pbonrad/tellwind-server#installation).
+2. **An API key for the boat.** In the Tellwind web app, open *Settings* and click
+   **Generate API key**. Copy the key; it is shown only once.
+3. **This plugin**, from the Signal K Appstore (below), then set the server URL and the key in
+   its configuration.
+
+The plugin's status line in Signal K then shows each upload, and the boat appears on the
+Tellwind dashboard.
+
 ## Installation
 
-You need a Signal K server (v2.x) and the URL and API key of your Tellwind server.
+You need a Signal K server (v2.x).
 
-**From the Signal K App Store** (once published): Admin UI → *Appstore* → *Available* → search
-for *Tellwind* → *Install*, then restart the server.
+**From the Signal K Appstore:** Admin UI → *Appstore* → *Available* → search for *Tellwind* →
+*Install*, then restart the server.
 
 **From npm** on the device:
 
@@ -105,7 +128,7 @@ queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
 | Setting | Default | Meaning |
 |---|---|---|
 | Server URL | — | Base address of your Tellwind server, e.g. `https://tellwind.example.com`. Must use https. |
-| API key | — | The key issued by your Tellwind server for this boat. Sent with every upload, never written to logs. |
+| API key | — | The key for this boat from the Tellwind web app (*Settings* → *Generate API key*). Sent with every upload, never written to logs. |
 | Interval (minutes) | 5 | Length of one record; values are averaged over this time (about 290 records per day at 5). |
 | Battery IDs | empty | Battery ids as shown under `electrical.batteries` in the Data Browser (e.g. `house`, `starter`, `0`). Empty = every battery found. |
 | Staleness limit (seconds) | 60 | A value not updated within this time stops counting towards the average (e.g. instrument switched off). |
@@ -215,7 +238,9 @@ empty because the sample contains no such data and no calculating plugin is inst
 
 ## Contributing
 
-Contributions are welcome: bug reports, ideas and pull requests. Please run `npm test` and
+Contributions are welcome: bug reports, ideas and pull requests. Problems with the dashboard,
+tracks or sharing belong to the [server's issues](https://github.com/pbonrad/tellwind-server/issues);
+security problems are reported privately ([SECURITY.md](SECURITY.md)). Please run `npm test` and
 `npm run typecheck` before opening a pull request, and keep the constraints in `CLAUDE.md` in
 mind (no runtime dependencies or native modules, never log the API key). By submitting a
 contribution you agree that it is licensed under the Apache License 2.0 (section 5 of the

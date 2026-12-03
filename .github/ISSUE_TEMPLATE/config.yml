@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problem with the server or web app (dashboard, tracks, trips, sharing)
+    url: https://github.com/pbonrad/tellwind-server/issues/new/choose
+    about: The Tellwind server and web app have their own repository.
+  - name: Security problem
+    url: https://github.com/pbonrad/signalk-tellwind/security/advisories/new
+    about: Please report security problems privately, not in a public issue.
