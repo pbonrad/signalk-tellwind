@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true })
-})
+}, 60_000) // the backlog test leaves 20 000 files: slow to delete on Windows
 
 /** Record at minute m after 10:00. */
 function rec(m: number, v = m): SampleRecord {
@@ -131,12 +131,15 @@ describe('FileQueue', () => {
   it('handles a large backlog (≈70 days offline) and caps it', async () => {
     // Seed files directly: enqueue() fsyncs each record, which is right on the boat
     // (one write per interval) but too slow to call 20k times in a unit test.
-    const N = 20_500
+    // The boat runs Linux (Pi, Cerbo GX); Windows CI runners need over 30 s just to write 20k
+    // small files, so there the same check runs with a tenth of them.
+    const MAX = process.platform === 'win32' ? 2_000 : 20_000
+    const N = MAX + 500
     const tsAt = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 300_000).toISOString()
     for (let i = 0; i < N; i++) {
       fs.writeFileSync(path.join(dir, fileNameFor(tsAt(i))), JSON.stringify({ ...rec(0, i), ts: tsAt(i) }))
     }
-    const q = await queue(20_000)
+    const q = await queue(MAX)
     expect(await q.count()).toBe(N)
 
     const t0 = performance.now()
@@ -145,10 +148,10 @@ describe('FileQueue', () => {
     const elapsed = performance.now() - t0
 
     expect(dropped).toBe(501)
-    expect(await q.count()).toBe(20_000)
+    expect(await q.count()).toBe(MAX)
     expect(batch).toHaveLength(100)
     expect(batch[0]!.record.ts).toBe(tsAt(501))
     expect(batch[99]!.record.ts).toBe(tsAt(600))
     expect(elapsed).toBeLessThan(2000)
-  }, 30_000)
+  }, 60_000)
 })
