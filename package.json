@@ -30,9 +30,6 @@
       "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/dashboard-desktop-light.png",
       "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/share-phone-light.png",
       "https://raw.githubusercontent.com/pbonrad/tellwind-server/main/docs/screenshots/trip-desktop-light.png"
-    ],
-    "recommends": [
-      "signalk-derived-data"
     ]
   },
   "homepage": "https://github.com/pbonrad/signalk-tellwind#readme",

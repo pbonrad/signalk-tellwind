@@ -4,7 +4,7 @@ import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
 import { ClockGate, loadBuildFloor } from './clock'
 import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema } from './config'
 import { FileQueue } from './queue'
-import { AggregatingSampler } from './sampler'
+import { AggregatingSampler, type Calculated } from './sampler'
 import { Scheduler, type TickResult } from './scheduler'
 import { formatStatus } from './status'
 import { subscribe } from './subscription'
@@ -85,6 +85,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
 
       // --- status -----------------------------------------------------------
       let lastRecordAt: number | null = null
+      let calculated: Calculated = {}
       let waitingForClock = false
       let dropped = 0
       let queueError: string | null = null
@@ -111,6 +112,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
               dropped,
               queueError,
               configWarnings: warnings,
+              calculated,
             })
             const key = `${msg.level}:${msg.message}`
             if (key !== lastShown) {
@@ -143,6 +145,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
         waitingForClock = r.kind === 'waitingForClock'
         if (r.kind === 'record') {
           lastRecordAt = Date.parse(r.ts)
+          calculated = sampler.lastCalculated
           dropped += r.dropped
           queueError = null
           app.debug(`record ${r.ts} queued (${r.samples} samples)${r.dropped ? `, dropped ${r.dropped} oldest` : ''}`)

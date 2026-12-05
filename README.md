@@ -44,6 +44,7 @@ raw Signal K SI units; the Tellwind web app converts them for display.
 | Speed through water (STW) | `navigation.speedThroughWater` | m/s | avg, min, max |
 | Depth below surface | `environment.depth.belowSurface` | m | avg, min, max |
 | Depth below transducer | `environment.depth.belowTransducer` | m | avg, min, max |
+| Depth below keel | `environment.depth.belowKeel` | m | avg, min, max |
 | Heading true | `navigation.headingTrue` | rad | direction, spread |
 | Heading magnetic | `navigation.headingMagnetic` | rad | direction, spread |
 | Course over ground (COG) | `navigation.courseOverGroundTrue` | rad | direction, spread |
@@ -59,17 +60,29 @@ raw Signal K SI units; the Tellwind web app converts them for display.
 | Battery current | `electrical.batteries.<id>.current` | A | avg, min, max |
 | Battery state of charge | `electrical.batteries.<id>.capacity.stateOfCharge` | 0–1 | avg, min, max |
 
-### Calculated values
+### True wind
 
-True wind (TWA, TWS, TWD) and depth below surface are usually **not** sent by instruments
-directly. Install a plugin that calculates them, such as
-[signalk-derived-data](https://www.npmjs.com/package/signalk-derived-data), and enable:
+Many instruments send only the apparent wind. When Signal K has no true wind, the plugin
+calculates it itself, every second, from what the boat sends:
 
-- true wind from apparent wind and speed through water (TWA/TWS), and wind direction (TWD)
-- depth below surface (set *Server → Settings → Vessel → depth of transducer* first)
+- **True wind angle and speed** (TWA, TWS) from the apparent wind (AWA, AWS) and the speed
+  through water. Without a log it uses the speed over ground instead, which gives the wind
+  over the ground: close, as long as the current is weak.
+- **True wind direction** (TWD) from the true heading, or the magnetic heading plus the
+  magnetic variation (most GPS receivers send it). Without a heading it stays empty: the
+  course over ground is no stand-in.
 
-Without it these values stay empty; everything else still works. *Depth below transducer* is
-recorded as a raw backup.
+It is the same calculation as [signalk-derived-data](https://www.npmjs.com/package/signalk-derived-data)'s,
+without corrections for heel, mast motion or leeway. If your instruments or a plugin such as
+derived-data already provide true wind, those values are used and nothing is calculated. The
+plugin status line says when true wind is calculated and from what.
+
+### Depth
+
+Signal K reports the depth the way your depth instrument is set up: below the transducer
+always, and below the surface or below the keel when an offset is set in the instrument. The
+plugin records all three as they come, nothing to configure; the Tellwind web app shows one
+and names it in a tooltip.
 
 ## Getting started
 
@@ -179,8 +192,9 @@ The upload contract is specified in [`openapi/ingest.yaml`](openapi/ingest.yaml)
 
 ## Troubleshooting
 
-- **Values are empty** — check the path in *Data Browser*. True wind and depth below surface
-  need a calculating plugin (see above). Batteries: check the ids in *Battery IDs*.
+- **Values are empty** — check the path in *Data Browser*. True wind needs at least the
+  apparent wind and a boat speed (see above); depth below surface or keel needs an offset set in
+  the depth instrument. Batteries: check the ids in *Battery IDs*.
 - **Debug log** — *Server → Server Log*, enable debug for `signalk-tellwind`.
 - **Records not uploading** — the status line shows the last error and the next retry time.
 
@@ -232,9 +246,10 @@ curl http://127.0.0.1:3999/__records
 Admin UI: http://localhost:3300. Switch the mock to `401` or `500` to see the status messages.
 
 With `--sample-n2k-data` (Signal K 2.37.0) you can expect SOG, STW, depth below transducer,
-heading true, COG, position, AWA, AWS and one battery (`1`: voltage and current) to be filled.
-Heading magnetic, true wind, depth below surface, heel/pitch and battery state of charge are
-empty because the sample contains no such data and no calculating plugin is installed.
+heading true, COG, position, AWA, AWS and one battery (`1`: voltage and current) to be filled,
+and true wind (TWA, TWS, TWD) calculated by the plugin. Heading magnetic, depth below surface
+or keel, heel/pitch and battery state of charge are empty because the sample contains no such
+data.
 
 ## Contributing
 

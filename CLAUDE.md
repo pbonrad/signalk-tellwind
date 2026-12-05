@@ -53,15 +53,16 @@ touching queue, uploader, or the contract envelope (bump `schemaVersion`).
 |---|---|---|
 | navigation.speedOverGround | same | m/s |
 | navigation.speedThroughWater | same | m/s |
-| environment.depth.belowSurface | same (needs derived-data) | m |
+| environment.depth.belowSurface | same (instrument offset > 0, or derived-data) | m |
 | environment.depth.belowTransducer | same (raw backup) | m |
+| environment.depth.belowKeel | same (instrument offset < 0, or derived-data) | m |
 | navigation.headingTrue | same | rad |
 | navigation.headingMagnetic | same | rad |
 | navigation.courseOverGroundTrue | same | rad |
 | navigation.position | same, `{latitude, longitude}` | deg |
 | environment.wind.angleApparent (AWA) | same | rad |
-| environment.wind.angleTrueWater (TWA) | same | rad |
-| environment.wind.directionTrue (TWD) | same | rad |
+| environment.wind.angleTrueWater (TWA) | same, else calculated (`src/trueWind.ts`) | rad |
+| environment.wind.directionTrue (TWD) | same, else heading (true, or magnetic + `navigation.magneticVariation`) + TWA | rad |
 | environment.wind.speedApparent (AWS) | same | m/s |
 | environment.wind.speedTrue (TWS) | same — *not* `speedTrueWater`, which isn't in the spec | m/s |
 | navigation.attitude.roll (heel) | `navigation.attitude` object `.roll` | rad |
@@ -71,6 +72,14 @@ touching queue, uploader, or the contract envelope (bump `schemaVersion`).
 | electrical.batteries.{id}.capacity.stateOfCharge | same | ratio 0–1 |
 
 Battery ids come from the `batteryIds` setting; an empty list means all batteries found.
+
+**True wind fallback** (0.3.0, owner's decision: no extra plugin needed, no boat data to enter): `sampleTrueWind`
+in sampler.ts, each second after the normal sampling. TWA, TWS and TWD are each filled only while their own path
+has no fresh value (instruments / derived-data win, never mixed within a path). TWA/TWS = AWA/AWS minus boat speed
+(STW, else SOG), the same vector method as derived-data; TWD = true heading (else magnetic + variation) + TWA, never
+from COG. No heel/upwash/leeway corrections. `lastCalculated` → status line "True wind calculated (…)".
+Depth: Signal K's NMEA converters already turn the instrument's offset into belowSurface (> 0) or belowKeel (< 0),
+so the plugin only records all three; no transducer setting (owner's decision).
 
 ## Upload contract (see `openapi/ingest.yaml`)
 The server lives in a separate repo, `../tellwind-server`, which keeps a copy in
@@ -129,7 +138,7 @@ config via `POST /skServer/plugins/signalk-tellwind/config` restarts the plugin.
 - Appstore metadata in `package.json` → `signalk`: `displayName`, `appIcon` (must be inside the
   package), `screenshots` (absolute URLs to tellwind-server's `docs/screenshots/*.png` on main, so
   the package stays small and the pictures current; renaming them there breaks these links),
-  `recommends: signalk-derived-data` (true wind, depth below surface). The Appstore shows npm's
+  no `recommends` (true wind is calculated by the plugin since 0.3.0). The Appstore shows npm's
   `description`, so it must say what Tellwind is.
 - `.github/workflows/signalk-ci.yml` calls Signal K's shared plugin CI (Linux x64/arm64, macOS,
   Windows, Node 22–26, real Signal K install): the Appstore's test indicator.

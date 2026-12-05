@@ -20,7 +20,7 @@ const record = (values: Record<string, unknown>, extra: Record<string, unknown> 
 
 describe('contract (openapi/ingest.yaml)', () => {
   it('is version 2', () => {
-    expect(contract.info.version).toBe('2.0.0')
+    expect(contract.info.version).toBe('2.1.0')
     expect(example.schemaVersion).toBe(2)
   })
 

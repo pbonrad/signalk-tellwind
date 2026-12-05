@@ -1,6 +1,15 @@
 import { CircularAccumulator, type CircularSummary, LinearAccumulator, type LinearSummary } from './aggregate'
 import {
   ATTITUDE_KEYS,
+  AWA_PATH,
+  AWS_PATH,
+  HEADING_MAGNETIC_PATH,
+  HEADING_TRUE_PATH,
+  STW_PATH,
+  TWA_PATH,
+  TWD_PATH,
+  TWS_PATH,
+  VARIATION_PATH,
   ATTITUDE_PATH,
   BATTERY_FIELDS,
   batteryKey,
@@ -17,6 +26,17 @@ import {
   SOG_PATH,
   toPosition,
 } from './paths'
+import { trueWind, windDirection } from './trueWind'
+
+/**
+ * How true wind was calculated in an interval, when Signal K had none: boat speed through
+ * water (`stw`) or over ground (`sog`, no log); direction from the true heading (`true`) or
+ * the magnetic heading plus variation (`magnetic`). Empty when nothing was calculated.
+ */
+export interface Calculated {
+  wind?: 'stw' | 'sog'
+  direction?: 'true' | 'magnetic'
+}
 
 interface Cell {
   value: RecordValue
@@ -80,13 +100,16 @@ export class AggregatingSampler implements Sampler {
   private readonly scalar = new Set<string>(SCALAR_PATHS)
   private readonly configuredBatteries: ReadonlySet<string>
   private samples = 0
+  private calc: Calculated = {}
+  /** What was calculated in the last record's interval (for the status line). */
+  lastCalculated: Calculated = {}
 
   constructor(private readonly opts: AggregatingSamplerOptions) {
     this.configuredBatteries = new Set(opts.batteryIds)
   }
 
   onValue(path: string, value: unknown, receivedAtMs: number): void {
-    if (this.scalar.has(path)) {
+    if (this.scalar.has(path) || path === VARIATION_PATH) {
       this.set(path, finiteNumber(value), receivedAtMs)
       return
     }
@@ -131,6 +154,38 @@ export class AggregatingSampler implements Sampler {
       if (key === COG_PATH && sog !== null && sog < COG_MIN_SOG) continue
       this.accumulator(key).add(x)
     }
+    this.sampleTrueWind(monoNowMs, sog)
+  }
+
+  /**
+   * True wind for this second when Signal K has none: each of TWA, TWS and TWD is filled only
+   * while its own path has no fresh value, so derived-data or the instruments always win.
+   */
+  private sampleTrueWind(now: number, sog: number | null): void {
+    let twa = this.freshNumber(TWA_PATH, now)
+    const tws = this.freshNumber(TWS_PATH, now)
+    if (twa === null || tws === null) {
+      const stw = this.freshNumber(STW_PATH, now)
+      const tw = trueWind(this.freshNumber(AWA_PATH, now), this.freshNumber(AWS_PATH, now), stw ?? sog)
+      if (tw) {
+        this.calc.wind = stw !== null ? 'stw' : 'sog'
+        if (twa === null) {
+          twa = tw.angle
+          this.accumulator(TWA_PATH).add(tw.angle)
+        }
+        if (tws === null) this.accumulator(TWS_PATH).add(tw.speed)
+      }
+    }
+    if (twa === null || this.freshNumber(TWD_PATH, now) !== null) return
+    const headingTrue = this.freshNumber(HEADING_TRUE_PATH, now)
+    const magnetic = this.freshNumber(HEADING_MAGNETIC_PATH, now)
+    const variation = this.freshNumber(VARIATION_PATH, now)
+    // Course over ground is no stand-in for the heading (leeway, current, noise at low speed):
+    // without a heading the direction stays empty.
+    const heading = headingTrue ?? (magnetic !== null && variation !== null ? magnetic + variation : null)
+    if (heading === null) return
+    this.calc.direction = headingTrue !== null ? 'true' : 'magnetic'
+    this.accumulator(TWD_PATH).add(windDirection(heading, twa))
   }
 
   /** Summaries of the interval ending at `end`; resets for the next interval. */
@@ -144,6 +199,7 @@ export class AggregatingSampler implements Sampler {
       samples: this.samples,
       values,
     }
+    this.lastCalculated = this.calc
     this.reset()
     return record
   }
@@ -151,6 +207,7 @@ export class AggregatingSampler implements Sampler {
   reset(): void {
     this.acc.clear()
     this.samples = 0
+    this.calc = {}
   }
 
   /** Every numeric record key, in a stable order (scalars, attitude, batteries). */

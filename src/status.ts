@@ -1,4 +1,5 @@
 import { SKEW_WARN_MS } from './clock'
+import type { Calculated } from './sampler'
 import type { UploaderState } from './uploader'
 
 export interface StatusInput {
@@ -14,6 +15,18 @@ export interface StatusInput {
   /** Last error writing to the queue, if the most recent tick failed. */
   queueError: string | null
   configWarnings: readonly string[]
+  /** True wind calculated in the last interval (none in Signal K). */
+  calculated?: Calculated
+}
+
+/** "True wind calculated (STW, magnetic heading)", or null when nothing was calculated. */
+export function calculatedNote(c: Calculated | undefined): string | null {
+  if (!c?.wind && !c?.direction) return null
+  const from: string[] = []
+  if (c.wind === 'stw') from.push('apparent wind and STW')
+  if (c.wind === 'sog') from.push('apparent wind and SOG, no log')
+  if (c.direction === 'magnetic') from.push('magnetic heading')
+  return from.length ? `True wind calculated (${from.join(', ')})` : 'True wind direction calculated'
 }
 
 export interface StatusMessage {
@@ -68,6 +81,8 @@ export function formatStatus(s: StatusInput): StatusMessage {
   if (s.clockSkewMs !== null && Math.abs(s.clockSkewMs) > SKEW_WARN_MS) {
     parts.push(`Warning: system clock differs from GPS by ${Math.round(Math.abs(s.clockSkewMs) / 60_000)} min`)
   }
+  const calculated = calculatedNote(s.calculated)
+  if (calculated) parts.push(calculated)
   for (const w of s.configWarnings) parts.push(`Warning: ${w}`)
 
   return { level: 'status', message: parts.join(' · ') }

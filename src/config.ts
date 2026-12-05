@@ -34,10 +34,11 @@ const SCHEMA_DESCRIPTION = [
     'position at the end of the interval. ' +
     'When the server can be reached, stored records are uploaded and then deleted locally. ' +
     'Without a connection, records are kept (up to Max stored records) and uploaded later.',
-  'Recorded data: speed (SOG, STW), depth (below surface, below transducer), heading (true, magnetic), COG, position, ' +
+  'Recorded data: speed (SOG, STW), depth (below transducer, surface and keel), heading (true, magnetic), COG, position, ' +
     'wind (AWA, AWS, TWA, TWS, TWD), heel and pitch, and battery voltage, current and state of charge.',
-  'Requirements: true wind (TWA/TWS/TWD) and depth below surface are usually calculated values. Install and configure ' +
-    'a plugin such as signalk-derived-data, or these values will be empty.',
+  'True wind: when Signal K has none, the plugin calculates it every second from the apparent wind, the speed through ' +
+    'water (over ground without a log) and the heading. No extra plugin is needed; values from your instruments or ' +
+    'signalk-derived-data are used first.',
   'Status: the plugin status line shows the last record, the last upload and how many records are waiting. ' +
     'If the server rejects the API key, uploads stop and an error is shown until you correct the key and save.',
 ].join('\n\n')

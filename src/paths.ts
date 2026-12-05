@@ -14,8 +14,9 @@ export type RecordValue = number | null | Position
 export const SCALAR_PATHS = [
   'navigation.speedOverGround', // m/s
   'navigation.speedThroughWater', // m/s
-  'environment.depth.belowSurface', // m (usually from derived-data)
-  'environment.depth.belowTransducer', // m (raw backup)
+  'environment.depth.belowSurface', // m (instrument with a waterline offset, or derived-data)
+  'environment.depth.belowTransducer', // m (raw)
+  'environment.depth.belowKeel', // m (instrument with a keel offset, or derived-data)
   'navigation.headingTrue', // rad
   'navigation.headingMagnetic', // rad
   'navigation.courseOverGroundTrue', // rad
@@ -60,6 +61,18 @@ export const POSITION_PATH = 'navigation.position'
 /** Used only by the clock gate, never recorded. */
 export const DATETIME_PATH = 'navigation.datetime'
 
+/** Wind paths the sampler calculates itself when Signal K has no value (see trueWind.ts). */
+export const TWA_PATH = 'environment.wind.angleTrueWater'
+export const TWS_PATH = 'environment.wind.speedTrue'
+export const TWD_PATH = 'environment.wind.directionTrue'
+export const AWA_PATH = 'environment.wind.angleApparent'
+export const AWS_PATH = 'environment.wind.speedApparent'
+export const STW_PATH = 'navigation.speedThroughWater'
+export const HEADING_TRUE_PATH = 'navigation.headingTrue'
+export const HEADING_MAGNETIC_PATH = 'navigation.headingMagnetic'
+/** Only used to turn a magnetic heading into a true one, never recorded. */
+export const VARIATION_PATH = 'navigation.magneticVariation'
+
 export const BATTERY_PREFIX = 'electrical.batteries.'
 export const BATTERY_FIELDS = ['voltage', 'current', 'capacity.stateOfCharge'] as const
 export type BatteryField = (typeof BATTERY_FIELDS)[number]
@@ -83,7 +96,7 @@ export function subscriptionPaths(batteryIds: readonly string[]): string[] {
     batteryIds.length === 0
       ? [`${BATTERY_PREFIX}*`]
       : batteryIds.flatMap((id) => BATTERY_FIELDS.map((f) => batteryKey(id, f)))
-  return [...SCALAR_PATHS, ATTITUDE_PATH, POSITION_PATH, DATETIME_PATH, ...batteries]
+  return [...SCALAR_PATHS, ATTITUDE_PATH, POSITION_PATH, DATETIME_PATH, VARIATION_PATH, ...batteries]
 }
 
 export function finiteNumber(v: unknown): number | null {
