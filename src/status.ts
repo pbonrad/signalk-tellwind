@@ -63,7 +63,7 @@ export function formatStatus(s: StatusInput): StatusMessage {
   } else if (s.lastRecordAt !== null) {
     parts.push(`Recorded ${hhmm(s.lastRecordAt)}`)
   } else {
-    parts.push('Running, first record at the end of this interval')
+    parts.push('Running, first record within 30 s')
   }
 
   const u = s.uploader

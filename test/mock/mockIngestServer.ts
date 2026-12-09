@@ -118,6 +118,8 @@ export interface MockIngestServer {
   /** Stored records, unique by boatId|ts. */
   records: Map<string, MockRecord>
   requests: MockRequestLog[]
+  /** The last vessel report (`PUT /api/v1/vessel`), null before one. */
+  readonly vessel: Record<string, unknown> | null
   setMode(mode: MockMode): void
   readonly mode: MockMode
   reset(): void
@@ -152,6 +154,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
   let mode: MockMode = opts.mode ?? 'ok'
   let flakyCounter = 0
   const records = new Map<string, MockRecord>()
+  let vessel: Record<string, unknown> | null = null
   const requests: MockRequestLog[] = []
   const retryAfter = String(opts.retryAfterSeconds ?? 1)
 
@@ -166,11 +169,27 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
         return send(res, 200, { mode })
       }
       if (url.pathname === '/__records' && req.method === 'GET') {
-        return send(res, 200, { mode, count: records.size, records: [...records.values()], requests })
+        return send(res, 200, { mode, count: records.size, records: [...records.values()], vessel, requests })
       }
       if (url.pathname === '/__reset' && req.method === 'POST') {
         api.reset()
         return send(res, 200, { mode })
+      }
+      // vessel details (contract 2.2): each report replaces the last; same key rules as ingest
+      if (url.pathname === '/api/v1/vessel' && req.method === 'PUT') {
+        if (mode === '401' || req.headers.authorization !== `Bearer ${opts.apiKey}`) return send(res, 401, { error: 'unauthorized' })
+        if (mode === '403') return send(res, 403, { error: 'forbidden' })
+        let body: unknown
+        try {
+          body = JSON.parse((await readBody(req)).toString('utf8'))
+        } catch {
+          return send(res, 400, { error: 'bad_json' })
+        }
+        if (!body || typeof body !== 'object' || typeof (body as { boatId?: unknown }).boatId !== 'string') {
+          return send(res, 422, { error: 'invalid', message: 'boatId required' })
+        }
+        vessel = body as Record<string, unknown>
+        return send(res, 200, { stored: Object.keys(vessel).filter((k) => k !== 'boatId') })
       }
       if (url.pathname !== '/api/v1/ingest') return send(res, 404, { error: 'not_found' })
       if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' })
@@ -262,8 +281,12 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
     get mode() {
       return mode
     },
+    get vessel() {
+      return vessel
+    },
     reset() {
       records.clear()
+      vessel = null
       requests.length = 0
       flakyCounter = 0
       mode = 'ok'

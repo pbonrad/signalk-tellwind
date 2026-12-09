@@ -84,6 +84,13 @@ always, and below the surface or below the keel when an offset is set in the ins
 plugin records all three as they come, nothing to configure; the Tellwind web app shows one
 and names it in a tooltip.
 
+### Vessel details
+Once after starting, and whenever they change (checked every 10 minutes), the plugin also
+sends what Signal K knows about the vessel from *Server → Settings → Vessel*: MMSI, VHF call
+sign, length overall, beam, maximum draft and air height. The Tellwind server shows them as
+the boat's details wherever the owner has not entered their own (Tellwind 0.9.0 or newer;
+older servers are left alone).
+
 ## Getting started
 
 1. **A Tellwind server.** The plugin uploads to a server you run yourself, on a small VPS or a
@@ -159,7 +166,7 @@ The plugin status line in *Plugin Config* (and on the dashboard) shows what is h
 | Message | Meaning / what to do |
 |---|---|
 | `Recorded 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting` | All good. |
-| `Running, first record at the end of this interval` | Just started; the first record is stored at the next whole interval (e.g. 10:05) and covers only the time since the start. |
+| `Running, first record within 30 s` | Just started. A short first record follows about 15 s after the start and is uploaded at once, so after saving the settings you see within seconds whether the server URL and key work (Tellwind shows the boat online). Then records follow at every whole interval (e.g. 10:05). |
 | `Upload failing: network error (ENOTFOUND) …; retry 10:12 UTC · 12 records waiting` | No connection or server down. Records are kept and sent automatically later. Nothing to do. |
 | `Upload failing: HTTP 404 — check the server URL` | The URL is wrong. |
 | `Server rejected API key (401) — update the key in plugin config` (error) | Uploads are paused. Enter the correct key and save; queued records are sent right away. |
@@ -173,7 +180,9 @@ The plugin status line in *Plugin Config* (and on the dashboard) shows what is h
 
 1. The plugin subscribes to the paths above and keeps the latest value of each. Once per
    second it adds every fresh value to the running average, minimum and maximum.
-2. At every whole interval (10:00, 10:05, …) it writes one record to its local queue in
+2. About 15 s after it starts it writes a short first record (so a new setup shows at once
+   whether the connection works), then one at every whole interval (10:00, 10:05, …), each
+   covering the time since the one before. Records go to its local queue in
    `~/.signalk/plugin-config-data/signalk-tellwind/queue/` (one small JSON file per record,
    written atomically so a power cut cannot corrupt it).
 3. It uploads queued records in batches to `POST {Server URL}/api/v1/ingest` and deletes them
@@ -185,7 +194,9 @@ The upload contract is specified in [`openapi/ingest.yaml`](openapi/ingest.yaml)
 
 ## Privacy and security
 
-- Only the values listed above, the vessel id and timestamps are sent.
+- Only the values listed above, the vessel id, timestamps and the vessel details (MMSI, call
+  sign, dimensions; see *Vessel details*) are sent. The Tellwind server never shows MMSI or
+  call sign on public share pages.
 - Use an `https://` server URL; with `http://` the key travels unencrypted (the plugin warns).
 - The API key is never logged. Note that Signal K stores plugin settings, including the key,
   unencrypted in `plugin-config-data/signalk-tellwind.json` on the device.

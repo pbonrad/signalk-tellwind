@@ -9,6 +9,7 @@ import { Scheduler, type TickResult } from './scheduler'
 import { formatStatus } from './status'
 import { subscribe } from './subscription'
 import { Uploader } from './uploader'
+import { readVessel, VesselReporter } from './vessel'
 
 export const PLUGIN_ID = 'signalk-tellwind'
 export const PLUGIN_NAME = 'Tellwind Logger'
@@ -20,6 +21,8 @@ export interface PluginTestHooks {
   align?: boolean
   baseBackoffMs?: number
   clockFloor?: Date
+  /** First vessel-details check after the start (default 10 s). */
+  vesselFirstMs?: number
 }
 
 function packageVersion(): string {
@@ -42,6 +45,7 @@ interface Run {
   unsubscribes: Unsubscribes
   scheduler?: Scheduler
   uploader?: Uploader
+  vessel?: VesselReporter
   ready: Promise<void>
 }
 
@@ -141,6 +145,19 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       })
       current.uploader = uploader
 
+      // MMSI, call sign and dimensions from Server → Settings → Vessel, for the boat's details
+      const vessel = new VesselReporter({
+        serverUrl: config.serverUrl,
+        apiKey: config.apiKey,
+        boatId,
+        read: () => readVessel((p) => app.getSelfPath(p)),
+        userAgent: `${PLUGIN_ID}/${packageVersion()}`,
+        ...(hooks.vesselFirstMs !== undefined ? { firstMs: hooks.vesselFirstMs } : {}),
+        log: (m) => app.debug(m),
+      })
+      current.vessel = vessel
+      vessel.start()
+
       const onTick = (r: TickResult) => {
         waitingForClock = r.kind === 'waitingForClock'
         if (r.kind === 'record') {
@@ -206,6 +223,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       current.unsubscribes.length = 0
       await current.ready
       await current.scheduler?.stop()
+      current.vessel?.stop()
       await current.uploader?.stop()
     },
   }

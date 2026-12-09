@@ -77,7 +77,8 @@ export interface Sampler {
   /** Add one sample of every fresh value. Called once per second (monotonic time). */
   sample(monoNowMs: number): void
   /** Record for the interval ending at `end`; starts the next interval. */
-  takeRecord(end: Date, monoNowMs: number): SampleRecord
+  /** `intervalSeconds`: the time the record covers, when shorter than the configured interval (after a start). */
+  takeRecord(end: Date, monoNowMs: number, intervalSeconds?: number): SampleRecord
   /** Discard the current interval (e.g. no valid clock to stamp it with). */
   reset(): void
 }
@@ -189,13 +190,13 @@ export class AggregatingSampler implements Sampler {
   }
 
   /** Summaries of the interval ending at `end`; resets for the next interval. */
-  takeRecord(end: Date, monoNowMs: number): SampleRecord {
+  takeRecord(end: Date, monoNowMs: number, intervalSeconds?: number): SampleRecord {
     const values: Record<string, AggregateValue> = {}
     for (const key of this.numericKeys()) values[key] = this.acc.get(key)?.summary() ?? null
     values[POSITION_PATH] = this.fresh(POSITION_PATH, monoNowMs) as Position | null
     const record: SampleRecord = {
       ts: end.toISOString(),
-      intervalSeconds: this.opts.intervalSeconds,
+      intervalSeconds: intervalSeconds ?? this.opts.intervalSeconds,
       samples: this.samples,
       values,
     }

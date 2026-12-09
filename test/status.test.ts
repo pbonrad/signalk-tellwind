@@ -32,7 +32,7 @@ function input(over: Partial<StatusInput> = {}, up: Partial<UploaderState> = {})
 
 describe('formatStatus', () => {
   it('before the first record', () => {
-    expect(formatStatus(input()).message).toBe('Running, first record at the end of this interval · 0 records waiting')
+    expect(formatStatus(input()).message).toBe('Running, first record within 30 s · 0 records waiting')
   })
 
   it('normal operation', () => {

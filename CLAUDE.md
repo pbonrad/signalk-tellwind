@@ -40,7 +40,8 @@ reply — use it to test idempotent resends.
 | `src/subscription.ts` | `subscribe()` on vessels.self, `handleDelta()` routing |
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
 | `src/uploader.ts` | payload, gzip, response classification, backoff, 401 latch |
-| `src/scheduler.ts` | interval: sample → enqueue → kick uploader |
+| `src/vessel.ts` | `readVessel` (MMSI, `communication.callsignVhf`, `design.length.overall` / `beam` / `draft.maximum` / `airHeight`, plain or `{value}` nodes) and `VesselReporter`: `PUT /api/v1/vessel` 10 s after start and when changed (checked every 10 min); 404 (older server) / 401 / 403 end it until restart, other failures retry at the next check (contract 2.2) |
+| `src/scheduler.ts` | interval: sample → enqueue → kick uploader; a short first record 15 s after each start (`firstRecordMs`, owner's wish: saving the settings shows at once whether URL and key work; skipped when the boundary is < 30 s away), stamped with the whole second; every record's `intervalSeconds` = time since the start / the record before (≤ the interval) |
 | `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |
 | `src/plugin.ts` | lifecycle, wiring, status refresh (deduplicated) |
 | `openapi/ingest.yaml` | upload contract (source of truth for the server) |

@@ -125,6 +125,16 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
     ])
   }
 
+  it("sends the vessel's MMSI, call sign and dimensions from Signal K after starting", async () => {
+    const self: Record<string, unknown> = { mmsi: '211234560', design: { length: { value: { overall: 9.42 } }, draft: { value: { maximum: 1.5 } } } }
+    fake = createFakeApp({ getSelfPath: (p: string) => p.split('.').reduce<any>((o, k) => o?.[k], self) })
+    const plugin = createPlugin(fake.app, { intervalMs: 30, sampleMs: 5, align: false, vesselFirstMs: 5 })
+    plugin.start(config(), () => {})
+    await until(() => mock.vessel !== null)
+    expect(mock.vessel).toEqual({ boatId: fake.app.selfId, mmsi: '211234560', length: 9.42, draft: 1.5 })
+    await plugin.stop()
+  })
+
   it('offline → backlog → online → everything uploaded, no duplicates', async () => {
     mock.setMode('503') // server unreachable / failing
     const plugin = createPlugin(fake.app, { intervalMs: 30, sampleMs: 5, align: false, baseBackoffMs: 20 })

@@ -11,6 +11,12 @@ export interface SchedulerDeps {
   sampleMs?: number
   /** Align records to wall-clock multiples of the interval (10:00, 10:05, …). */
   align?: boolean
+  /**
+   * A short first record this long after the start (default 15 s), uploaded at once, so whoever
+   * just saved the settings sees whether the connection works instead of waiting for the interval's
+   * end. Skipped when the next boundary is less than twice this away. 0 = off.
+   */
+  firstRecordMs?: number
   wallNow?: () => number
   monoNow?: () => number
   onTick?: (result: TickResult) => void
@@ -34,6 +40,9 @@ export class Scheduler {
   private ticking: Promise<void> | null = null
   private readonly wallNow: () => number
   private readonly monoNow: () => number
+  /** Wall time the next record's interval starts at: the start, then each record's end (or a discarded interval's). */
+  private since = 0
+  private first = false
 
   constructor(private readonly d: SchedulerDeps) {
     this.wallNow = d.wallNow ?? Date.now
@@ -46,6 +55,8 @@ export class Scheduler {
     this.d.uploader.kick() // send any backlog from a previous run
     this.sampleTimer = setInterval(() => this.sample(), this.d.sampleMs ?? 1000)
     this.sampleTimer.unref?.()
+    this.since = this.wallNow()
+    this.first = true
     this.schedule()
   }
 
@@ -81,18 +92,26 @@ export class Scheduler {
     return this.d.align ? Math.round(now / i) * i : now
   }
 
-  /** End of an interval: record, queue, upload. Never throws. */
-  async tick(): Promise<TickResult> {
+  /**
+   * End of an interval: record, queue, upload. Never throws. `early` = the short first record after
+   * the start: stamped with the current second instead of a boundary.
+   */
+  async tick(early = false): Promise<TickResult> {
     let result: TickResult
     try {
       const now = this.wallNow()
       const clock = this.d.clock.state(now)
+      const end = early ? Math.round(now / 1000) * 1000 : this.recordTime(now)
+      // the time since the start or the last record, never more than the interval (the clock may have jumped)
+      const full = Math.max(1, Math.round(this.d.intervalMs / 1000))
+      const covered = Math.min(full, Math.max(1, Math.round((end - this.since) / 1000)))
+      this.since = end
       if (!clock.valid) {
         // No trustworthy time to stamp it with: drop this interval's samples.
         this.d.sampler.reset()
         result = { kind: 'waitingForClock' }
       } else {
-        const record = this.d.sampler.takeRecord(new Date(this.recordTime(now)), this.monoNow())
+        const record = this.d.sampler.takeRecord(new Date(end), this.monoNow(), covered)
         const dropped = await this.d.queue.enqueue(record)
         this.d.uploader.kick()
         result = { kind: 'record', ts: record.ts, samples: record.samples, dropped, clock }
@@ -110,12 +129,16 @@ export class Scheduler {
 
   private schedule(): void {
     if (this.stopped) return
+    const firstMs = this.d.firstRecordMs ?? 15_000
+    const regular = this.nextDelay()
+    const early = this.first && firstMs > 0 && regular >= 2 * firstMs
+    this.first = false
     this.timer = setTimeout(() => {
       this.timer = null
-      this.ticking = this.tick().then(() => {
+      this.ticking = this.tick(early).then(() => {
         this.ticking = null
         this.schedule()
       })
-    }, this.nextDelay())
+    }, early ? firstMs : regular)
   }
 }

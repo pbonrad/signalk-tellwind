@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClockGate } from '../src/clock'
 import { AggregatingSampler, type SampleRecord } from '../src/sampler'
 import { Scheduler, type SchedulerDeps, type TickResult } from '../src/scheduler'
@@ -123,5 +123,45 @@ describe('Scheduler lifecycle', () => {
     expect(queued.some((r) => r.samples > 0)).toBe(true) // the per-second timer ran
     await new Promise((r) => setTimeout(r, 60))
     expect(queued.length).toBe(n) // nothing after stop
+  })
+})
+
+describe('Scheduler: the first record after a start', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('comes after 15 s and is uploaded at once, so a new setup shows at once whether it works; then the boundaries', async () => {
+    vi.useFakeTimers({ now: T }) // 10:02:17
+    const { s, queued, kicks } = setup({ wallNow: Date.now })
+    s.start()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(queued.map((r) => [r.ts, r.intervalSeconds])).toEqual([['2026-12-01T10:02:32.000Z', 15]])
+    expect(queued[0]!.samples).toBeGreaterThanOrEqual(14) // the 15th second may fall into the next record
+    expect(kicks()).toBe(2) // backlog at start + the first record
+    await vi.advanceTimersByTimeAsync(Date.UTC(2026, 11, 1, 10, 10) - Date.now())
+    // each record covers exactly the time since the one before
+    expect(queued.map((r) => [r.ts, r.intervalSeconds])).toEqual([
+      ['2026-12-01T10:02:32.000Z', 15],
+      ['2026-12-01T10:05:00.000Z', 148],
+      ['2026-12-01T10:10:00.000Z', 300],
+    ])
+    await s.stop()
+  })
+
+  it('not when the boundary is near anyway (under 30 s away); and not with firstRecordMs 0', async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 1, 10, 4, 40) })
+    const near = setup({ wallNow: Date.now })
+    near.s.start()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(near.queued.map((r) => [r.ts, r.intervalSeconds])).toEqual([['2026-12-01T10:05:00.000Z', 20]])
+    await near.s.stop()
+
+    vi.setSystemTime(T)
+    const off = setup({ wallNow: Date.now, firstRecordMs: 0 })
+    off.s.start()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(off.queued).toEqual([])
+    await off.s.stop()
   })
 })
