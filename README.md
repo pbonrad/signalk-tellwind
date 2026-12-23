@@ -110,7 +110,8 @@ With Tellwind 0.26.0 or newer (older servers are left alone):
 
 The plugin **never switches an autopilot on**, never replaces or stops a course set on a chart plotter,
 and changes nothing while the pilot is in Track (route) mode, unless you allow it to move on to the next waypoint there. But a pilot you set to Track yourself
-follows the active course, so check the route on the chart first. Not for navigation.
+follows the active course, so check the route on the chart first. Not for navigation. Before you use Track mode, read
+[Tellwind and your autopilot](https://github.com/pbonrad/tellwind-server/blob/main/docs/autopilot.md).
 
 To send the course to a plotter on NMEA 2000, also install `signalk-to-nmea2000` and switch on its
 course messages; see
