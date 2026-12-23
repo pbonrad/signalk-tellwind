@@ -12,6 +12,8 @@ export interface PluginConfig {
   batchSize: number
   maxQueuedRecords: number
   gzip: boolean
+  shareRoutes: boolean
+  courseControl: boolean
 }
 
 export const DEFAULTS = {
@@ -21,6 +23,8 @@ export const DEFAULTS = {
   batchSize: 100,
   maxQueuedRecords: 20000,
   gzip: true,
+  shareRoutes: true,
+  courseControl: false,
 } as const
 
 export const PLUGIN_DESCRIPTION =
@@ -117,6 +121,25 @@ export const schema = {
         'Reduces upload size considerably. Turn off only if your server does not support it. Default on.',
       default: DEFAULTS.gzip,
     },
+    shareRoutes: {
+      type: 'boolean',
+      title: 'Share routes with Signal K',
+      description:
+        "Lists Tellwind's planned routes in Signal K (e.g. in Freeboard-SK), sends routes made on board to Tellwind and " +
+        'tells it which course is followed. A route deleted on one side is deleted on the other. Default on.',
+      default: DEFAULTS.shareRoutes,
+    },
+    courseControl: {
+      type: 'boolean',
+      title: 'Let Tellwind start a course on the instruments',
+      description:
+        'With a destination set in Tellwind, its route becomes the active course in Signal K when the boat leaves, or ' +
+        'when somebody presses "Send to instruments" in Tellwind, also from ashore. Other plugins (signalk-to-nmea2000) ' +
+        'pass the course on to your plotter and autopilot. The plugin never engages the pilot, never replaces a course ' +
+        'set on the plotter, and changes nothing while the pilot is in Track mode. Tellwind is not for navigation: ' +
+        'check every route on the chart. Needs "Share routes with Signal K". Default off.',
+      default: DEFAULTS.courseControl,
+    },
   },
 } as const
 
@@ -177,6 +200,8 @@ export function parseConfig(raw: unknown): ParsedConfig {
       batchSize: Math.floor(num(r.batchSize, DEFAULTS.batchSize, 1, 1000)),
       maxQueuedRecords: Math.floor(num(r.maxQueuedRecords, DEFAULTS.maxQueuedRecords, 10, 1000000)),
       gzip: typeof r.gzip === 'boolean' ? r.gzip : DEFAULTS.gzip,
+      shareRoutes: typeof r.shareRoutes === 'boolean' ? r.shareRoutes : DEFAULTS.shareRoutes,
+      courseControl: r.courseControl === true,
     },
     errors,
     warnings,

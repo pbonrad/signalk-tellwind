@@ -35,6 +35,8 @@ describe('plugin metadata', () => {
       'batchSize',
       'maxQueuedRecords',
       'gzip',
+      'shareRoutes',
+      'courseControl',
     ])
   })
 

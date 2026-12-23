@@ -1,13 +1,18 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
+import { BoatClient } from './client'
 import { ClockGate, loadBuildFloor } from './clock'
-import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema } from './config'
+import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema, type PluginConfig } from './config'
+import { Course, COURSE_PATHS } from './course'
 import { FileQueue } from './queue'
+import { RouteShare } from './routes'
 import { AggregatingSampler, type Calculated } from './sampler'
 import { Scheduler, type TickResult } from './scheduler'
 import { formatStatus } from './status'
-import { subscribe } from './subscription'
+import { Store } from './store'
+import { subscribe, subscribePaths } from './subscription'
+import { Sync } from './sync'
 import { Uploader } from './uploader'
 import { readVessel, VesselReporter } from './vessel'
 
@@ -23,6 +28,10 @@ export interface PluginTestHooks {
   clockFloor?: Date
   /** First vessel-details check after the start (default 10 s). */
   vesselFirstMs?: number
+  /** How often the course is looked at (default 1 s). */
+  courseMs?: number
+  /** How long the server may hold a request for the plan (default 50 s). */
+  waitSeconds?: number
 }
 
 function packageVersion(): string {
@@ -46,6 +55,8 @@ interface Run {
   scheduler?: Scheduler
   uploader?: Uploader
   vessel?: VesselReporter
+  /** Routes and course; ends what it started. */
+  boat?: { stop: () => Promise<void> }
   ready: Promise<void>
 }
 
@@ -55,6 +66,65 @@ interface Run {
  */
 export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugin {
   let run: Run | null = null
+
+  /** Routes shared with Signal K and its course (contract 2.3); undefined on Signal K servers without these APIs. */
+  const startBoatSync = async (current: Run, config: PluginConfig, boatId: string): Promise<Run['boat']> => {
+    const monoNow = () => performance.now()
+    const log = (m: string) => app.debug(m)
+    const store = new Store(path.join(app.getDataDirPath(), 'routes.json'), log)
+    await store.load()
+    if (current.stopped) return undefined
+    const client = new BoatClient({ serverUrl: config.serverUrl, apiKey: config.apiKey, boatId, userAgent: `${PLUGIN_ID}/${packageVersion()}` })
+    const course = new Course({
+      app,
+      store,
+      control: config.courseControl,
+      now: monoNow,
+      send: async (report) => {
+        try {
+          const { status } = await client.request('PUT', 'course', { body: { ...report } })
+          return status < 500 && status !== 429 // refused or an older server: sending the same again helps nobody
+        } catch {
+          return false
+        }
+      },
+      onCourse: () => routes.courseChanged(),
+      log,
+    })
+    const routes: RouteShare = new RouteShare({ app, pluginId: PLUGIN_ID, store, onChange: () => sync.kick(), followed: () => course.followed, log })
+    const sync: Sync = new Sync({
+      client,
+      store,
+      routes,
+      onCommand: (command, receivedAt) => course.execute(command, receivedAt),
+      now: monoNow,
+      log,
+      ...(hooks.waitSeconds !== undefined ? { waitSeconds: hooks.waitSeconds } : {}),
+      ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}),
+    })
+    app.registerResourceProvider({ type: 'routes', methods: routes.methods })
+    subscribePaths(app, current.unsubscribes, COURSE_PATHS, 1000, (d) => course.onDelta(d), log)
+    // every message counts here: a route may be saved and deleted within a second
+    subscribePaths(app, current.unsubscribes, ['resources.routes.*'], undefined, (d) => routes.onDelta(d), log)
+    let ticking = false
+    const timer = setInterval(() => {
+      if (ticking) return
+      ticking = true
+      course
+        .tick()
+        .catch((err: unknown) => log(`course: ${errMessage(err)}`))
+        .finally(() => (ticking = false))
+    }, hooks.courseMs ?? 1000)
+    timer.unref?.()
+    sync.start()
+    return {
+      stop: async () => {
+        clearInterval(timer)
+        await sync.stop()
+        await store.save()
+      },
+    }
+  }
 
   const plugin: Plugin = {
     id: PLUGIN_ID,
@@ -74,6 +144,11 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
         app.setPluginError('Not running: vessel id not set (Server → Settings → Vessel: MMSI or UUID)')
         return
       }
+
+      // Signal K servers without the Resources or Course API: logging only
+      const canShare = typeof app.registerResourceProvider === 'function' && typeof app.activateRoute === 'function' && typeof app.getCourse === 'function'
+      if (config.courseControl && !config.shareRoutes) warnings.push('Tellwind cannot start a course while "Share routes with Signal K" is off')
+      else if (config.courseControl && !canShare) warnings.push('this Signal K server is too old for routes and course')
 
       const current: Run = { stopped: false, unsubscribes: [], ready: Promise.resolve() }
       run = current
@@ -202,6 +277,14 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
           scheduler.start()
           void refreshStatus()
         })
+        .then(async () => {
+          if (current.stopped || !config.shareRoutes || !canShare) return
+          try {
+            current.boat = await startBoatSync(current, config, boatId)
+          } catch (err) {
+            app.error(`Tellwind: routes and course not started: ${errMessage(err)}`) // logging goes on
+          }
+        })
         .catch((err) => {
           if (current.stopped) return
           app.setPluginError(`Cannot open local queue in ${app.getDataDirPath()}: ${errMessage(err)}`)
@@ -224,6 +307,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       await current.ready
       await current.scheduler?.stop()
       current.vessel?.stop()
+      await current.boat?.stop()
       await current.uploader?.stop()
     },
   }

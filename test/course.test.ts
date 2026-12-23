@@ -1,0 +1,255 @@
+import * as path from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { Course, type CourseReport } from '../src/course'
+import { RouteShare } from '../src/routes'
+import { type Command, Store, type StoredRoute } from '../src/store'
+import { validator } from './helpers/contract'
+import { createFakeSignalK } from './helpers/fakeSignalK'
+
+const R1 = '11111111-1111-4111-8111-111111111111'
+const R2 = '22222222-2222-4222-8222-222222222222'
+const KNOT = 1852 / 3600
+const line = [[10, 54], [10, 54.05], [10, 54.2]]
+const route = (id: string, over: Partial<StoredRoute> = {}): StoredRoute => ({
+  id, name: 'A - B', hash: id.slice(0, 4), provider: null, startName: 'A', endName: 'B', distance: 22_000, coordinates: line, ...over,
+})
+const validReport = validator('BoatCourseReport')
+
+function setup(control = true) {
+  const sk = createFakeSignalK()
+  const store = new Store(path.join(sk.dataDir, 'routes.json'))
+  store.state.routes = { [R1]: route(R1), [R2]: route(R2, { coordinates: [[10, 54], [10.1, 54], [10.2, 54]] }) }
+  let now = 1_000_000
+  let online = true
+  const sent: CourseReport[] = []
+  const course: Course = new Course({
+    app: sk.app, store, control, now: () => now,
+    send: async (r) => {
+      expect(validReport({ boatId: 'urn:b', ...r })).toBeNull()
+      if (online) sent.push(structuredClone(r))
+      return online
+    },
+    onCourse: () => routes.courseChanged(),
+    log: () => {},
+  })
+  const routes: RouteShare = new RouteShare({ app: sk.app, pluginId: 'signalk-tellwind', store, onChange: () => {}, followed: () => course.followed, log: () => {} })
+  sk.app.registerResourceProvider({ type: 'routes', methods: routes.methods })
+  const see = (values: Record<string, unknown>) => course.onDelta({ updates: [{ values: Object.entries(values).map(([p, value]) => ({ path: p, value })) }] } as never)
+  /** Seconds pass at this speed (m/s), a tick each. */
+  const sail = async (seconds: number, sog: number, latitude = 53.999) => {
+    for (let i = 0; i < seconds; i += 5) {
+      now += 5000
+      see({ 'navigation.speedOverGround': sog, 'navigation.position': { latitude, longitude: 10 } })
+      await course.tick()
+    }
+  }
+  see({ 'navigation.position': { latitude: 53.999, longitude: 10 } })
+  return { sk, store, course, routes, sent, see, sail, pass: (s: number) => (now += s * 1000), at: () => now, setOnline: (v: boolean) => (online = v) }
+}
+const bound = (over = {}) => ({ routeId: R1, reverse: false, setAt: '2026-12-23T09:00:00.000Z', along: 0, ...over })
+const PLOTTER = 'navigation.courseRhumbline.nextPoint.position'
+let command: Command
+let n = 0
+beforeEach(() => {
+  command = { id: `c${++n}`, action: 'start', routeId: R1, reverse: false, along: 0, replace: false, expiresInSeconds: 120 }
+})
+
+describe('starting a course', () => {
+  it('activates the route at the waypoint ahead and reports it', async () => {
+    const t = setup()
+    await t.course.execute(command, t.at())
+    expect(t.sk.course.activated).toEqual([{ href: `/resources/routes/${R1}`, reverse: false, pointIndex: 0 }])
+    expect(t.sent.at(-1)).toMatchObject({ control: true, course: { source: 'signalk', routeId: R1, pointIndex: 0, pointTotal: 3 }, command: { id: command.id, result: 'started' } })
+    await t.course.execute(command, t.at()) // the same command again: once is enough
+    expect(t.sk.course.activated).toHaveLength(1)
+  })
+
+  it('reversed and midway', async () => {
+    const t = setup()
+    t.see({ 'navigation.position': { latitude: 54.1, longitude: 10.001 } })
+    expect(await t.course.start(R1, true, null, false)).toBe('started')
+    expect(t.sk.course.activated[0]).toMatchObject({ reverse: true, pointIndex: 1 })
+  })
+
+  const refused: Array<[string, string, (t: ReturnType<typeof setup>) => void, Partial<Command>?]> = [
+    ['the pilot is in track mode', 'pilot_in_track_mode', (t) => t.see({ 'steering.autopilot.state': 'route' })],
+    ['the pilot was in track mode when last heard', 'pilot_in_track_mode', (t) => { t.see({ 'steering.autopilot.state': 'route' }); t.pass(3600); t.see({ 'navigation.position': { latitude: 54, longitude: 10 } }) }],
+    ['the plotter follows its own course, even asked to replace', 'plotter_course', (t) => t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } }), { replace: true }],
+    ['another course is active', 'other_course', (t) => { t.sk.course.info = { activeRoute: null, nextPoint: { position: { latitude: 55, longitude: 11 } } } }],
+    ['there is no position', 'no_position', (t) => t.see({ 'navigation.position': null })],
+    ['the position is old', 'no_position', (t) => t.pass(60)],
+    ['the boat is far from the route', 'not_near', (t) => t.see({ 'navigation.position': { latitude: 53.8, longitude: 10 } })],
+    ['the route is unknown', 'unknown_route', () => {}, { routeId: '33333333-3333-4333-8333-333333333333' }],
+    ['its time is over', 'expired', () => {}, { expiresInSeconds: -1 }],
+  ]
+  for (const [name, result, prepare, over] of refused) {
+    it(`not when ${name}`, async () => {
+      const t = setup()
+      prepare(t)
+      await t.course.execute({ ...command, ...over }, t.at())
+      expect(t.sk.course.activated).toEqual([])
+      expect(t.sent.at(-1)!.command).toEqual({ id: command.id, result })
+    })
+  }
+
+  it('not when switched off on the boat, nor by leaving', async () => {
+    const t = setup(false)
+    t.store.state.destination = bound()
+    await t.course.execute(command, t.at())
+    expect(t.sent.at(-1)).toMatchObject({ control: false, command: { result: 'disabled' } })
+    await t.sail(400, 0)
+    await t.sail(200, 3)
+    expect(t.sk.course.activated).toEqual([])
+  })
+
+  it('replaces another course of Signal K when told to, also while the plotter repeats ours', async () => {
+    const t = setup()
+    await t.course.start(R1, false, 0, false)
+    t.see({ [PLOTTER]: { latitude: 54, longitude: 10 } }) // our next waypoint, sent back by the plotter
+    expect(await t.course.start(R2, false, 0, false)).toBe('other_course')
+    expect(await t.course.start(R2, false, 0, true)).toBe('started')
+  })
+
+  it('fails without harm when Signal K refuses', async () => {
+    const t = setup()
+    ;(t.sk.app as any).activateRoute = async () => {
+      throw new Error('no')
+    }
+    await t.course.execute(command, t.at())
+    expect(t.sent.at(-1)!.command!.result).toBe('failed')
+  })
+})
+
+describe('stopping a course', () => {
+  it('ends ours; not with the pilot in track mode, not the plotter\'s', async () => {
+    const t = setup()
+    await t.course.start(R1, false, 0, false)
+    t.see({ 'steering.autopilot.state': 'route' })
+    expect(await t.course.stop()).toBe('pilot_in_track_mode')
+    t.see({ 'steering.autopilot.state': 'standby', [PLOTTER]: { latitude: 55, longitude: 11 } })
+    expect(await t.course.stop()).toBe('plotter_course')
+    t.see({ [PLOTTER]: null })
+    expect(await t.course.stop()).toBe('stopped')
+    expect(t.sk.course.cleared).toBe(1)
+  })
+})
+
+describe('leaving', () => {
+  it('starts the destination once the boat is under way, without internet too', async () => {
+    const t = setup()
+    t.setOnline(false)
+    t.store.state.destination = bound()
+    await t.sail(310, 0.1)
+    await t.sail(100, 2)
+    expect(t.sk.course.activated).toEqual([])
+    await t.sail(30, 2)
+    expect(t.sk.course.activated).toHaveLength(1)
+    // stopped on board, a break, and on: not again for the same destination
+    t.sk.course.info = { activeRoute: null, nextPoint: null }
+    await t.sail(400, 0)
+    await t.sail(200, 2)
+    expect(t.sk.course.activated).toHaveLength(1)
+    t.store.state.destination = bound({ setAt: '2026-12-24T09:00:00.000Z' })
+    await t.sail(400, 0)
+    await t.sail(200, 2)
+    expect(t.sk.course.activated).toHaveLength(2)
+  })
+
+  it('not after a start of the plugin under way, for a destination set later, or slower than 1 kn', async () => {
+    const t = setup()
+    t.store.state.destination = bound()
+    await t.sail(600, 2) // never seen lying still
+    await t.sail(400, 0)
+    await t.sail(600, 0.8 * KNOT) // drifting
+    expect(t.sk.course.activated).toEqual([])
+    t.store.state.destination = null
+    await t.sail(200, 2) // left without one
+    t.store.state.destination = bound()
+    await t.sail(600, 2)
+    expect(t.sk.course.activated).toEqual([])
+  })
+
+  it('not over any other course, the plotter\'s or a point set on board', async () => {
+    for (const prepare of [
+      (t: ReturnType<typeof setup>) => t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } }),
+      (t: ReturnType<typeof setup>) => (t.sk.course.info = { activeRoute: null, nextPoint: { position: { latitude: 55, longitude: 11 } } }),
+    ]) {
+      const t = setup()
+      t.store.state.destination = bound()
+      await t.sail(400, 0)
+      await t.sail(110, 2)
+      prepare(t)
+      await t.sail(15, 2)
+      await t.sail(300, 2)
+      expect(t.sk.course.activated).toEqual([])
+    }
+  })
+})
+
+describe('arriving', () => {
+  it('ends the route when the boat has sailed it and lies still at its end', async () => {
+    const t = setup()
+    await t.course.start(R1, false, 0, false)
+    await t.sail(400, 0) // sent while still moored: stays
+    await t.sail(200, 3)
+    t.sk.course.info.activeRoute.pointIndex = 2
+    await t.sail(400, 0, 54.1) // a stop on the way
+    expect(t.sk.course.cleared).toBe(0)
+    await t.sail(200, 3, 54.15)
+    await t.sail(400, 0, 54.199)
+    expect(t.sk.course.cleared).toBe(1)
+  })
+})
+
+describe('reporting', () => {
+  it('at the start, on changes, and once a minute while a course is active', async () => {
+    const t = setup()
+    await t.sail(120, 0)
+    expect(t.sent).toEqual([{ control: true, pilotInTrackMode: false, course: null, command: null }])
+    t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } })
+    await t.sail(5, 0)
+    expect(t.sent.at(-1)!.course).toMatchObject({ source: 'plotter', position: { latitude: 55, longitude: 11 } })
+    const before = t.sent.length
+    for (let i = 0; i < 30; i++) {
+      t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } })
+      await t.sail(5, 0)
+    }
+    expect(t.sent.length - before).toBe(2)
+  })
+
+  it('a report that did not arrive is sent later, not every second', async () => {
+    const t = setup()
+    t.setOnline(false)
+    await t.sail(60, 0)
+    t.setOnline(true)
+    await t.sail(20, 0)
+    expect(t.sent).toHaveLength(1)
+  })
+
+  it('a course the plotter set in Signal K is the plotter\'s', async () => {
+    const t = setup()
+    const p = { latitude: 55, longitude: 11 }
+    t.sk.course.info = { activeRoute: null, nextPoint: { type: 'Location', position: p } }
+    t.see({ [PLOTTER]: p })
+    await t.course.tick()
+    expect(t.course.current().course).toMatchObject({ source: 'plotter', routeId: null })
+  })
+})
+
+describe('a route being followed', () => {
+  it('keeps its line until the course ends', async () => {
+    const t = setup()
+    await t.course.start(R1, false, 0, false)
+    t.store.state.routes[R1] = route(R1, { hash: 'new', coordinates: [[10, 54], [11, 55]] })
+    t.routes.announce(R1)
+    expect(t.sk.messages).toEqual([])
+    const lineNow = async () => ((await t.routes.methods.getResource(R1)) as any).feature.geometry.coordinates
+    expect(await lineNow()).toEqual(line)
+    await expect(t.routes.methods.deleteResource(R1)).rejects.toThrow(/followed/)
+    delete t.store.state.routes[R1] // deleted in Tellwind: still there while followed
+    expect(await lineNow()).toEqual(line)
+    await t.course.stop()
+    expect(t.sk.messages).toEqual([{ path: `resources.routes.${R1}`, value: null }])
+    await expect(t.routes.methods.getResource(R1)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})

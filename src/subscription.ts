@@ -56,3 +56,26 @@ export function subscribe(app: ServerAPI, unsubscribes: Unsubscribes, deps: Subs
     }
   })
 }
+
+/** Every message for these paths of the self vessel, at most one per `minPeriod` ms and path. */
+export function subscribePaths(
+  app: ServerAPI,
+  unsubscribes: Unsubscribes,
+  paths: readonly string[],
+  minPeriod: number | undefined,
+  onDelta: (delta: Delta) => void,
+  log: (msg: string) => void,
+): void {
+  const msg: SubscribeMessage = {
+    context: 'vessels.self' as Context,
+    subscribe: paths.map((p) => ({ path: p as Path, policy: 'instant' as const, ...(minPeriod === undefined ? {} : { minPeriod }) })),
+  }
+  const failed = (err: unknown) => log(`subscription error: ${(err as Error)?.message ?? err}`)
+  app.subscriptionmanager.subscribe(msg, unsubscribes, failed, (delta) => {
+    try {
+      onDelta(delta)
+    } catch (err) {
+      failed(err)
+    }
+  })
+}

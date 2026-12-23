@@ -12,6 +12,7 @@
  *   GET  /__records           stored records + stats
  *   POST /__reset             clear records and stats, mode back to "ok"
  */
+import { createHash } from 'node:crypto'
 import * as http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gunzipSync } from 'node:zlib'
@@ -112,7 +113,19 @@ export interface MockRequestLog {
   bytes: number
 }
 
+/** The boat's routes, destination and course (contract 2.3). Change it and call `changed()` to answer waiting requests. */
+export interface MockBoat {
+  routes: Map<string, { name: string; provider: string | null; coordinates: number[][] }>
+  deleted: Array<{ id: string; provider: string }>
+  destination: { routeId: string; reverse: boolean; setAt: string; along: number | null } | null
+  command: Record<string, unknown> | null
+  /** Course reports, newest last. */
+  reports: Array<Record<string, any>>
+  changed(): void
+}
+
 export interface MockIngestServer {
+  readonly boat: MockBoat
   url: string
   port: number
   /** Stored records, unique by boatId|ts. */
@@ -158,6 +171,83 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
   const requests: MockRequestLog[] = []
   const retryAfter = String(opts.retryAfterSeconds ?? 1)
 
+  const waiting = new Set<() => void>()
+  const boat: MockBoat = {
+    routes: new Map(),
+    deleted: [],
+    destination: null,
+    command: null,
+    reports: [],
+    changed() {
+      for (const wake of [...waiting]) wake()
+    },
+  }
+  const hashOf = (line: number[][]) => createHash('sha256').update(JSON.stringify(line)).digest('hex').slice(0, 16)
+  const planNow = () => {
+    const plan = {
+      routes: [...boat.routes].map(([id, r]) => ({ id, name: r.name, hash: hashOf(r.coordinates), provider: r.provider })),
+      deleted: boat.deleted,
+      destination: boat.destination,
+      command: boat.command,
+    }
+    return { rev: createHash('sha256').update(JSON.stringify(plan)).digest('hex').slice(0, 16), ...plan }
+  }
+
+  /** /api/v1/boat/*: routes and course, as openapi/ingest.yaml says. */
+  async function boatRequest(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    if (mode === '401' || req.headers.authorization !== `Bearer ${opts.apiKey}`) return send(res, 401, { error: 'unauthorized' })
+    if (mode === '403') return send(res, 403, { error: 'forbidden' })
+    if (mode === '500' || mode === '503') return send(res, Number(mode), { error: 'unavailable' })
+    if (mode === 'drop') return void req.socket.destroy()
+    const path = url.pathname.slice('/api/v1/boat/'.length)
+    const body = req.method === 'PUT' ? (JSON.parse((await readBody(req)).toString('utf8')) as Record<string, any>) : null
+    if (!(body ? body.boatId : url.searchParams.get('boatId'))) return send(res, 422, { error: 'invalid', message: 'boatId required' })
+    if (path === 'plan' && req.method === 'GET') {
+      const rev = url.searchParams.get('rev')
+      if (planNow().rev === rev) {
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer)
+            waiting.delete(finish)
+            resolve()
+          }
+          const timer = setTimeout(finish, Number(url.searchParams.get('wait') ?? 0) * 1000)
+          waiting.add(finish)
+          res.on('close', finish)
+        })
+      }
+      const plan = planNow()
+      return plan.rev === rev ? send(res, 204) : send(res, 200, plan)
+    }
+    if (path === 'course' && req.method === 'PUT') {
+      boat.reports.push(body!)
+      if (body!.command && body!.command.id === boat.command?.id) boat.command = null
+      boat.changed()
+      return send(res, 204)
+    }
+    const id = /^routes\/([0-9a-f-]{36})$/.exec(path)?.[1]
+    if (!id) return send(res, 404, { error: 'not_found' })
+    const route = boat.routes.get(id)
+    if (req.method === 'GET') {
+      if (!route) return send(res, 404, { error: 'not_found' })
+      const { name, provider, coordinates } = route
+      return send(res, 200, { id, name, hash: hashOf(coordinates), provider, startName: 'Start', endName: null, distance: 1000, coordinates })
+    }
+    if (req.method === 'DELETE') {
+      boat.routes.delete(id)
+      boat.deleted = boat.deleted.filter((d) => d.id !== id)
+      boat.changed()
+      return send(res, 204)
+    }
+    if (boat.deleted.some((d) => d.id === id)) return send(res, 200, { id, outcome: 'deleted' })
+    const line = hashOf(body!.coordinates)
+    const twin = [...boat.routes].find(([other, r]) => other !== id && hashOf(r.coordinates) === line)
+    if (twin) return send(res, 200, { id: twin[0], outcome: 'unchanged' })
+    boat.routes.set(id, { name: route?.name ?? 'A - B', provider: body!.provider, coordinates: body!.coordinates })
+    boat.changed()
+    return send(res, 200, { id, outcome: route ? 'updated' : 'added' })
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -191,6 +281,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
         vessel = body as Record<string, unknown>
         return send(res, 200, { stored: Object.keys(vessel).filter((k) => k !== 'boatId') })
       }
+      if (url.pathname.startsWith('/api/v1/boat/')) return await boatRequest(req, res, url)
       if (url.pathname !== '/api/v1/ingest') return send(res, 404, { error: 'not_found' })
       if (req.method !== 'POST') return send(res, 405, { error: 'method_not_allowed' })
 
@@ -275,6 +366,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
     port,
     records,
     requests,
+    boat,
     setMode(m: MockMode) {
       mode = m
     },
@@ -287,6 +379,11 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
     reset() {
       records.clear()
       vessel = null
+      boat.routes.clear()
+      boat.deleted = []
+      boat.destination = null
+      boat.command = null
+      boat.reports = []
       requests.length = 0
       flakyCounter = 0
       mode = 'ok'

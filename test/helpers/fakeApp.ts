@@ -14,6 +14,8 @@ export interface FakeApp {
   activeSubscriptions(): number
   /** Deliver a delta to every active subscriber. */
   emit(values: Array<{ path: string; value: unknown }>): void
+  /** Deliver a delta as it is. */
+  deliver(delta: Delta): void
   lastStatus(): string | undefined
   lastError(): string | undefined
 }
@@ -58,6 +60,9 @@ export function createFakeApp(overrides: Partial<Record<string, unknown>> = {}):
     emit(values) {
       const delta = { context: 'vessels.self', updates: [{ $source: 'test', values }] } as unknown as Delta
       for (const cb of callbacks) cb(delta)
+    },
+    deliver(delta) {
+      for (const cb of [...callbacks]) cb(delta)
     },
     lastStatus: () => statuses[statuses.length - 1],
     lastError: () => errors[errors.length - 1],
