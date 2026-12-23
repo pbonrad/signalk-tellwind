@@ -4,7 +4,7 @@ import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
 import { BoatClient } from './client'
 import { ClockGate, loadBuildFloor } from './clock'
 import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema, type PluginConfig } from './config'
-import { Course, COURSE_PATHS } from './course'
+import { Course, COURSE_NUMBERS, COURSE_STATES } from './course'
 import { FileQueue } from './queue'
 import { RouteShare } from './routes'
 import { AggregatingSampler, type Calculated } from './sampler'
@@ -103,7 +103,8 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}),
     })
     app.registerResourceProvider({ type: 'routes', methods: routes.methods })
-    subscribePaths(app, current.unsubscribes, COURSE_PATHS, 1000, (d) => course.onDelta(d), log)
+    subscribePaths(app, current.unsubscribes, COURSE_NUMBERS, 1000, (d) => course.onDelta(d), log)
+    subscribePaths(app, current.unsubscribes, COURSE_STATES, undefined, (d) => course.onDelta(d), log)
     // every message counts here: a route may be saved and deleted within a second
     subscribePaths(app, current.unsubscribes, ['resources.routes.*'], undefined, (d) => routes.onDelta(d), log)
     let ticking = false

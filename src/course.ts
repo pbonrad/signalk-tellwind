@@ -46,8 +46,15 @@ const PLOTTER = ['navigation.courseRhumbline.nextPoint.position', 'navigation.co
 const PILOT = ['steering.autopilot.state', 'steering.autopilot.mode']
 const DISTANCE = 'navigation.course.calcValues.distance'
 const TIME_TO_GO = 'navigation.course.calcValues.timeToGo'
-/** What the course needs to see on board; `navigation.course.*` only says that it may have changed. */
-export const COURSE_PATHS = [POSITION, SOG, ...PLOTTER, ...PILOT, 'navigation.course.*', 'navigation.course.calcValues.*']
+/** Many a second: one of them will do. */
+export const COURSE_NUMBERS = [POSITION, SOG, DISTANCE, TIME_TO_GO]
+/**
+ * What the plotter and the pilot do: every message of every source. Signal K drops what follows within a `minPeriod`,
+ * also the last word, and otherwise passes on the preferred source only.
+ */
+export const COURSE_STATES = [...PLOTTER, ...PILOT]
+/** Signal K's own course, repeated on the plotter's paths. */
+const ECHO = 'courseApi'
 
 const isPosition = (v: unknown): v is Position =>
   !!v && typeof v === 'object' && Number.isFinite((v as Position).latitude) && Number.isFinite((v as Position).longitude)
@@ -73,6 +80,8 @@ export interface CourseOptions {
  */
 export class Course {
   private readonly latest = new Map<string, { value: unknown; at: number }>()
+  /** The plotter's and the pilot's paths, by source. */
+  private readonly states = new Map<string, Map<string, { value: unknown; at: number }>>()
   private info: CourseInfo | null = null
   private stillSince: number | null = null
   private underwaySince: number | null = null
@@ -81,7 +90,7 @@ export class Course {
   /** Under way since the course was started. */
   private sailed = false
   private followedKey = ''
-  private sent = { key: '', at: -Infinity }
+  private sent = { key: '', at: -Infinity, timed: false }
   private reporting: Promise<void> | null = null
   private retryAt = -Infinity
   private result: CourseReport['command'] = null
@@ -94,11 +103,28 @@ export class Course {
   onDelta(delta: Delta): void {
     for (const update of delta?.updates ?? []) {
       if (!update || !('values' in update) || !Array.isArray(update.values)) continue
+      const source = String(update.$source ?? '')
       for (const pv of update.values as Array<{ path: string; value: unknown; state?: { timedOut?: boolean } }>) {
         if (typeof pv?.path !== 'string') continue
-        this.latest.set(pv.path, { value: pv.state?.timedOut ? null : pv.value, at: this.o.now() })
+        const seen = { value: pv.state?.timedOut ? null : pv.value, at: this.o.now() }
+        if (!COURSE_STATES.includes(pv.path)) this.latest.set(pv.path, seen)
+        else if (source !== ECHO) this.statesOf(pv.path).set(source, seen)
       }
     }
+  }
+
+  private statesOf(path: string) {
+    let of = this.states.get(path)
+    if (!of) this.states.set(path, (of = new Map()))
+    return of
+  }
+
+  /** The next waypoints plotters send now. */
+  private get plotterPoints(): Position[] {
+    return PLOTTER.flatMap((p) => [...this.statesOf(p).values()])
+      .filter((s) => this.o.now() - s.at <= FRESH)
+      .map((s) => s.value)
+      .filter(isPosition)
   }
 
   private fresh(path: string): unknown {
@@ -113,7 +139,7 @@ export class Course {
 
   /** The last state known counts, however old: when in doubt nothing is changed. */
   private get pilotInTrackMode(): boolean {
-    return PILOT.some((p) => ['route', 'track', 'nav'].includes(String(this.latest.get(p)?.value ?? '').toLowerCase()))
+    return PILOT.some((p) => [...this.statesOf(p).values()].some((s) => ['route', 'track', 'nav'].includes(String(s.value ?? '').toLowerCase())))
   }
 
   /**
@@ -121,10 +147,8 @@ export class Course {
    * then both are the same point.
    */
   private get plotterCourse(): boolean {
-    const next = PLOTTER.map((p) => this.fresh(p)).find(isPosition)
-    if (!next) return false
     const ours = this.info?.activeRoute ? this.info.nextPoint?.position : undefined
-    return !ours || distance(next, ours) > SAME_POINT
+    return this.plotterPoints.some((p) => !isPosition(ours) || distance(p, ours) > SAME_POINT)
   }
 
   /** The id of the route Signal K follows, null without one. */
@@ -266,34 +290,46 @@ export class Course {
     await this.report()
   }
 
+  /**
+   * How far the next waypoint is and how long it takes. Signal K works the time out a moment after a waypoint has
+   * changed: until its distance is the one to this waypoint, its time is the last one's.
+   */
+  private toGo(point: Position | null): { distance: number | null; timeToGo: number | null } {
+    const boat = this.position
+    if (!boat || !point) return { distance: null, timeToGo: null }
+    const own = distance(boat, point)
+    const theirs = positive(this.fresh(DISTANCE))
+    const same = theirs !== null && Math.abs(theirs - own) <= 100 + own * 0.02
+    return { distance: own, timeToGo: same ? positive(this.fresh(TIME_TO_GO)) : null }
+  }
+
   /** The course as it is now. */
   current(): CourseReport {
     const base = { control: this.o.control, pilotInTrackMode: this.pilotInTrackMode, command: this.result }
     const next = this.info?.nextPoint
     if (!next) {
       // Signal K may be set to ignore the plotter's course
-      const own = this.plotterCourse ? (PLOTTER.map((p) => this.fresh(p)).find(isPosition) ?? null) : null
+      const own = this.plotterPoints[0] ?? null
       return { ...base, course: own && { source: 'plotter', routeId: null, reverse: false, pointIndex: null, pointTotal: null, position: own, name: null, distance: null, timeToGo: null } }
     }
     const route = this.info?.activeRoute ?? null
-    const repeated = PLOTTER.map((p) => this.fresh(p)).find(isPosition)
+    const point = isPosition(next.position) ? next.position : null
     return {
       ...base,
       course: {
-        source: !route && repeated && isPosition(next.position) && distance(repeated, next.position) <= SAME_POINT ? 'plotter' : 'signalk',
+        source: !route && point && this.plotterPoints.some((p) => distance(p, point) <= SAME_POINT) ? 'plotter' : 'signalk',
         routeId: this.followed ? (this.route(this.followed)?.id ?? null) : null,
         reverse: !!route?.reverse,
         pointIndex: route ? route.pointIndex : null,
         pointTotal: route && route.pointTotal > 0 ? route.pointTotal : null,
-        position: isPosition(next.position) ? { latitude: next.position.latitude, longitude: next.position.longitude } : null,
+        position: point && { latitude: point.latitude, longitude: point.longitude },
         name: typeof next.name === 'string' && next.name ? next.name.slice(0, 200) : null,
-        distance: positive(this.fresh(DISTANCE)),
-        timeToGo: positive(this.fresh(TIME_TO_GO)),
+        ...this.toGo(point),
       },
     }
   }
 
-  /** Sends the report when something but the numbers changed, and once a minute while a course is active. */
+  /** Sends the report when something but the numbers changed, once the time to go is known, and once a minute while a course is active. */
   private report(): Promise<void> {
     if (this.o.now() < this.retryAt) return Promise.resolve()
     this.reporting ??= this.sendReport().finally(() => (this.reporting = null))
@@ -305,11 +341,13 @@ export class Course {
     const { course } = report
     const key = JSON.stringify({ ...report, course: course && { ...course, distance: 0, timeToGo: 0 } })
     const waited = this.o.now() - this.sent.at
-    if (key === this.sent.key && !(course && waited >= REPORT_EVERY)) return
+    const timed = course?.timeToGo != null
+    const due = !!course && waited >= (timed && !this.sent.timed ? REPORT_RETRY : REPORT_EVERY)
+    if (key === this.sent.key && !due) return
     if (await this.o.send(report)) {
       if (this.result?.id === report.command?.id) this.result = null
       // the result is told: without it the report is the same
-      this.sent = { key: JSON.stringify({ ...JSON.parse(key), command: null }), at: this.o.now() }
+      this.sent = { key: JSON.stringify({ ...JSON.parse(key), command: null }), at: this.o.now(), timed }
     } else this.retryAt = this.o.now() + REPORT_RETRY
   }
 }

@@ -253,3 +253,57 @@ describe('a route being followed', () => {
     await expect(t.routes.methods.getResource(R1)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
+
+describe('who says what on board (as Signal K delivers it)', () => {
+  const from = (t: ReturnType<typeof setup>, source: string, path: string, value: unknown) =>
+    t.course.onDelta({ updates: [{ $source: source, values: [{ path, value }] }] } as never)
+  const elsewhere = { latitude: 55, longitude: 11 }
+
+  it("Signal K repeats its own course on the plotter's paths: that is no plotter", async () => {
+    const t = setup()
+    from(t, 'courseApi', PLOTTER, elsewhere)
+    await t.course.tick()
+    expect(t.course.current().course).toBeNull()
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+  })
+
+  it('a plotter is seen beside the repeated course', async () => {
+    const t = setup()
+    from(t, 'can0.12', PLOTTER, elsewhere)
+    from(t, 'courseApi', PLOTTER, null)
+    expect(await t.course.start(R1, false, 0, true)).toBe('plotter_course')
+    from(t, 'can0.12', PLOTTER, null)
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+  })
+
+  it("one source's standby does not hide another's track mode", async () => {
+    const t = setup()
+    from(t, 'can0.204', 'steering.autopilot.state', 'route')
+    from(t, 'derived', 'steering.autopilot.state', 'standby')
+    expect(await t.course.start(R1, false, 0, false)).toBe('pilot_in_track_mode')
+    from(t, 'can0.204', 'steering.autopilot.state', 'standby')
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+  })
+})
+
+describe('the numbers to the next waypoint', () => {
+  const calc = 'navigation.course.calcValues'
+
+  it("the distance is the plugin's own; Signal K's time counts once it belongs to this waypoint, and is sent then", async () => {
+    const t = setup()
+    await t.course.start(R1, false, 0, false) // the first waypoint, 111 m ahead
+    t.see({ [`${calc}.distance`]: 5000, [`${calc}.timeToGo`]: 1700 }) // of the waypoint before
+    await t.course.tick()
+    expect(t.sent.at(-1)!.course!.distance).toBeCloseTo(111, 0)
+    expect(t.sent.at(-1)!.course!.timeToGo).toBeNull()
+    const before = t.sent.length
+    t.see({ [`${calc}.distance`]: 112, [`${calc}.timeToGo`]: 40 })
+    t.pass(5)
+    await t.course.tick()
+    expect(t.sent).toHaveLength(before)
+    t.pass(11)
+    await t.course.tick()
+    expect(t.sent.at(-1)!.course!.timeToGo).toBe(40)
+    expect(t.sent).toHaveLength(before + 1)
+  })
+})
