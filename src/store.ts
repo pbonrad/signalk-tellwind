@@ -55,6 +55,9 @@ const empty = (): State => ({ routes: {}, aliases: {}, destination: null, outbox
 export class Store {
   state: State = empty()
   private writing: Promise<void> = Promise.resolve()
+  /** Counts the changes made on board; the last one of each route. */
+  changes = 0
+  private readonly changedAt = new Map<string, number>()
 
   constructor(
     private readonly file: string,
@@ -85,8 +88,14 @@ export class Store {
     return this.writing
   }
 
+  /** Whether the route was changed on board after that many changes: what the server said before is out of date. */
+  changedSince(id: string, changes: number): boolean {
+    return (this.changedAt.get(id) ?? 0) > changes
+  }
+
   /** A newer change of the same route replaces the waiting one. */
   enqueue(change: Change): void {
+    this.changedAt.set(change.id, ++this.changes)
     this.state.outbox = [...this.state.outbox.filter((c) => c.id !== change.id), change]
   }
 }

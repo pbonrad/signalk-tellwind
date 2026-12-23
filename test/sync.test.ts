@@ -121,6 +121,46 @@ describe('routes', () => {
     await expect(deleteResource(A)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('an answer already on its way does not bring a route back that was just deleted on board, nor drop a new one', async () => {
+    server.boat.routes.set(A, { name: 'a', provider: null, coordinates: line })
+    // once armed, the next plan answer is held back until the changes on board are with the server
+    const real = globalThis.fetch
+    let release!: () => void
+    let armed = false
+    let held = false
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    globalThis.fetch = (async (input: string, init: RequestInit) => {
+      const res = await real(input, init)
+      if (armed && !held && String(input).includes('/plan') && res.status === 200) {
+        held = true
+        await gate
+      }
+      return res
+    }) as typeof fetch
+    try {
+      start() // after replacing fetch: the poll that is waiting must go through it
+      await until(() => !!stored().routes[A])
+      const { setResource, deleteResource } = sk.provider.methods
+      armed = true
+      server.boat.routes.set('33333333-3333-4333-8333-333333333333', { name: 'c', provider: null, coordinates: line })
+      server.boat.changed()
+      await until(() => held)
+      await deleteResource(A)
+      await setResource(B, { name: 'new', feature: { type: 'Feature', geometry: { type: 'LineString', coordinates: other } } } as never)
+      await until(() => !server.boat.routes.has(A) && server.boat.routes.has(B) && stored().outbox.length === 0)
+      const before = sk.messages.length
+      release()
+      await until(async () => (await listed()).some((id) => id.startsWith('3333')))
+      await settle()
+      expect((await listed()).sort()).toEqual(['33333333-3333-4333-8333-333333333333', B].sort())
+      const said = sk.messages.slice(before)
+      expect(said.filter((m) => m.path.endsWith(A) && m.value !== null)).toEqual([])
+      expect(said.filter((m) => m.path.endsWith(B) && m.value === null)).toEqual([])
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
   it('without internet: known routes stay, changes wait on disk and are sent after a restart', async () => {
     server.boat.routes.set(A, { name: 'a', provider: null, coordinates: line })
     start()
@@ -154,7 +194,7 @@ describe('the course', () => {
     server.boat.routes.set(A, { name: 'a', provider: null, coordinates: line })
     start({ courseControl: true })
     await until(async () => (await listed()).includes(A))
-    sk.emit([{ path: 'navigation.position', value: { latitude: 54.001, longitude: 10 } }])
+    sk.emit([{ path: 'navigation.position', value: { latitude: 54.001, longitude: 10 } }, { path: 'steering.autopilot.state', value: 'standby' }])
     server.boat.command = { id: 'c1', action: 'start', routeId: A, reverse: false, along: 0, replace: false, expiresInSeconds: 100 }
     server.boat.changed()
     await until(() => sk.course.activated.length === 1)

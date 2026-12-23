@@ -104,11 +104,12 @@ export class Sync {
     await this.flush()
     await this.deleteOnBoard()
     const wait = this.rev === null ? 0 : (this.o.waitSeconds ?? 50)
+    const { changes } = this.o.store
     const res = this.check(
       await this.o.client.request('GET', 'plan', { query: { ...(this.rev === null ? {} : { rev: this.rev }), wait: String(wait) }, timeoutMs: (wait + 30) * 1000 }),
     )
     const receivedAt = this.o.now()
-    if (res.status === 200) await this.apply(res.body as Plan, receivedAt)
+    if (res.status === 200) await this.apply(res.body as Plan, receivedAt, changes)
     // now and then again: a provider may start later than this plugin, or save without telling
     if (receivedAt - this.comparedAt >= COMPARE_EVERY) {
       this.comparedAt = receivedAt
@@ -124,22 +125,30 @@ export class Sync {
     return res
   }
 
-  private async apply(plan: Plan, receivedAt: number): Promise<void> {
-    const { state } = this.o.store
-    const waiting = new Set(state.outbox.map((c) => c.id))
+  /** `changes`: made on board before the plan was asked for; later ones the server may not have known. */
+  private async apply(plan: Plan, receivedAt: number, changes: number): Promise<void> {
+    const { store } = this.o
+    const { state } = store
+    let outdated = false
+    const keep = (id: string) => {
+      if (state.outbox.some((c) => c.id === id)) return true
+      if (!store.changedSince(id, changes)) return false
+      return (outdated = true)
+    }
     const announce: string[] = []
     for (const r of plan.routes) {
-      if (waiting.has(r.id)) continue
+      if (keep(r.id)) continue
       const known = state.routes[r.id]
       if (known?.hash === r.hash && known.name === r.name && known.provider === r.provider) continue
       const res = this.check(await this.o.client.request('GET', `routes/${r.id}`), true)
       if (res.status !== 200) continue // deleted meanwhile: the next plan says so
+      if (keep(r.id)) continue // changed on board meanwhile
       state.routes[r.id] = res.body as StoredRoute
       announce.push(r.id)
     }
     const planned = new Set(plan.routes.map((r) => r.id))
     for (const id of Object.keys(state.routes)) {
-      if (planned.has(id) || waiting.has(id)) continue
+      if (planned.has(id) || keep(id)) continue
       const own = state.routes[id]!.provider === null
       delete state.routes[id]
       if (own) announce.push(id)
@@ -147,7 +156,7 @@ export class Sync {
     for (const [id, to] of Object.entries(state.aliases)) if (!planned.has(to)) delete state.aliases[id]
     state.destination = plan.destination
     this.deleted = plan.deleted
-    this.rev = plan.rev
+    this.rev = outdated ? null : plan.rev // null: ask again at once
     await this.o.store.save()
     for (const id of announce) if (!state.routes[id] || state.routes[id]!.provider === null) this.o.routes.announce(id)
     if (plan.command) await this.o.onCommand(plan.command, receivedAt)
