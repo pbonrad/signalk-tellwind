@@ -91,6 +91,23 @@ sign, length overall, beam, maximum draft and air height. The Tellwind server sh
 the boat's details wherever the owner has not entered their own (Tellwind 0.9.0 or newer;
 older servers are left alone).
 
+### Routes and course
+With Tellwind 0.26.0 or newer (older servers are left alone):
+- **Routes:** the routes planned in Tellwind appear in Signal K (for example in Freeboard-SK), and
+  Signal K's other routes are sent to Tellwind. Changes and deletions go both ways: **deleting a
+  route in Tellwind also deletes it here**. They wait while the boat is offline.
+- **Course:** the plugin tells Tellwind which course is active, the next waypoint and how far it is.
+- **Starting a course** (off until you switch it on): Tellwind's destination becomes the active course
+  when the boat leaves, or when you press *Send to instruments* in Tellwind.
+
+The plugin **never switches an autopilot on**, never replaces or stops a course set on a chart plotter,
+and changes nothing while the pilot is in Track (route) mode. But a pilot you set to Track yourself
+follows the active course, so check the route on the chart first. Not for navigation.
+
+To send the course to a plotter on NMEA 2000, also install `signalk-to-nmea2000` and switch on its
+course messages; see
+[the server's README](https://github.com/pbonrad/tellwind-server#routes-and-course-on-the-instruments).
+
 ## Getting started
 
 1. **A Tellwind server.** The plugin uploads to a server you run yourself, on a small VPS or a
@@ -155,6 +172,8 @@ queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
 | Upload batch size | 100 | Max records per upload request. Only matters when catching up. Lower it (25–50) for very weak connections. |
 | Max stored records | 20000 | Limit for records kept while offline (about 70 days at 5 min, up to about 80 MB on disk). The oldest are deleted first. |
 | Compress uploads (gzip) | on | Turn off only if your server does not support it. |
+| Share routes with Signal K | on | Routes in Tellwind and Signal K are kept the same, both ways. |
+| Let Tellwind start a course on the instruments | **off** | See *Routes and course*. |
 
 The boat is identified by its Signal K vessel id (*Server → Settings → Vessel*: UUID or MMSI).
 Saving the configuration restarts the plugin.
@@ -194,8 +213,8 @@ The upload contract is specified in [`openapi/ingest.yaml`](openapi/ingest.yaml)
 
 ## Privacy and security
 
-- Only the values listed above, the vessel id, timestamps and the vessel details (MMSI, call
-  sign, dimensions; see *Vessel details*) are sent. The Tellwind server never shows MMSI or
+- Only the values listed above, the vessel id, timestamps, the vessel details (MMSI, call
+  sign, dimensions; see *Vessel details*), Signal K's routes and the active course are sent. The Tellwind server never shows MMSI or
   call sign on public share pages.
 - Use an `https://` server URL; with `http://` the key travels unencrypted (the plugin warns).
 - The API key is never logged. Note that Signal K stores plugin settings, including the key,

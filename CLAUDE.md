@@ -41,6 +41,11 @@ reply — use it to test idempotent resends.
 | `src/queue.ts` | `FileQueue`: one JSON file per record, atomic tmp+rename, cap |
 | `src/uploader.ts` | payload, gzip, response classification, backoff, 401 latch |
 | `src/vessel.ts` | `readVessel` (MMSI, `communication.callsignVhf`, `design.length.overall` / `beam` / `draft.maximum` / `airHeight`, plain or `{value}` nodes) and `VesselReporter`: `PUT /api/v1/vessel` 10 s after start and when changed (checked every 10 min); 404 (older server) / 401 / 403 end it until restart, other failures retry at the next check (contract 2.2) |
+| `src/sync.ts` | `Sync`: long-polls `GET /api/v1/boat/plan` (contract 2.3), hands routes to `RouteShare` and commands to `Course`, sends the outbox (route changes made offline); 404 without `not_found` (older server) / 401 / 403 end it until restart |
+| `src/client.ts`, `src/store.ts` | `BoatClient` (HTTP for sync), `Store` (`routes.json`: the plan with its lines, id aliases, outbox; so routes and the start on leaving work offline) |
+| `src/routes.ts` | `RouteShare`: Signal K `routes` resource provider for Tellwind's routes, other providers' routes → Tellwind; the route being followed is frozen until the course ends |
+| `src/course.ts` | `Course`: report, start, stop, start on leaving, arrival. Every refusal lives here |
+| `src/geo.ts` | `joinRoute`: the first waypoint to steer for |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader; a short first record 15 s after each start (`firstRecordMs`, owner's wish: saving the settings shows at once whether URL and key work; skipped when the boundary is < 30 s away), stamped with the whole second; every record's `intervalSeconds` = time since the start / the record before (≤ the interval) |
 | `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |
 | `src/plugin.ts` | lifecycle, wiring, status refresh (deduplicated) |
@@ -167,6 +172,9 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
   Same ts overwrites (matches the server's boatId+ts uniqueness).
 - Queue lives under `app.getDataDirPath()`, never in the package directory.
 - **Never log or put the API key in status messages or errors.**
+- **Course:** never engage a pilot; never replace or stop a plotter's course; start and stop nothing while the pilot is in
+  Track mode; only with `courseControl` (off by default). A route is deleted in Tellwind only on an explicit delete delta (`null`).
+- Signal K's resource and course APIs are feature-detected: older servers keep logging.
 - `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
   and abort in-flight requests.
 - Subscribe with `policy: 'instant'` (minPeriod 1000). Never `fixed`: it re-sends the last
@@ -181,7 +189,7 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 
 ## Settings
 serverUrl, apiKey, intervalMinutes (5), batteryIds ([]), stalenessSeconds (60),
-batchSize (100), maxQueuedRecords (20000), gzip (true).
+batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false).
 
 ## Process
 Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 wiring/lifecycle →
