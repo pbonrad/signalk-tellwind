@@ -74,6 +74,8 @@ describe('starting a course', () => {
 
   const refused: Array<[string, string, (t: ReturnType<typeof setup>) => void, Partial<Command>?]> = [
     ['the pilot is in track mode', 'pilot_in_track_mode', (t) => t.see({ 'steering.autopilot.state': 'route' })],
+    ['pypilot steers by gps, perhaps along a route', 'pilot_in_track_mode', (t) => t.see({ 'steering.autopilot.state': 'gps' })],
+    ['the pilot is switched on with the mode nav', 'pilot_in_track_mode', (t) => t.see({ 'steering.autopilot.state': 'enabled', 'steering.autopilot.mode': 'nav' })],
     ['the pilot was in track mode when last heard', 'pilot_in_track_mode', (t) => { t.see({ 'steering.autopilot.state': 'route' }); t.pass(3600); t.see({ 'navigation.position': { latitude: 54, longitude: 10 } }) }],
     ['the plotter follows its own course, even asked to replace', 'plotter_course', (t) => t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } }), { replace: true }],
     ['another course is active', 'other_course', (t) => { t.sk.course.info = { activeRoute: null, nextPoint: { position: { latitude: 55, longitude: 11 } } } }],
@@ -406,6 +408,14 @@ describe('on to the next waypoint', () => {
     await t.go(54.0495)
     expect(t.sk.course.activated.map((a) => a.arrivalCircle)).toEqual([93, 93])
   })
+})
+
+it('a pilot that is off does not steer, whatever mode is selected', async () => {
+  for (const state of ['standby', 'disabled', 'off']) {
+    const t = setup(true, false, null)
+    t.see({ 'steering.autopilot.mode': 'gps', 'steering.autopilot.state': state })
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+  }
 })
 
 describe("the pilot's mode is unknown", () => {

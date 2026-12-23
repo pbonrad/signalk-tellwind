@@ -45,10 +45,16 @@ export interface CourseReport {
 const POSITION = 'navigation.position'
 const SOG = 'navigation.speedOverGround'
 const PLOTTER = ['navigation.courseRhumbline.nextPoint.position', 'navigation.courseGreatCircle.nextPoint.position']
-const PILOT = ['steering.autopilot.state', 'steering.autopilot.mode']
-/** Words for the pilot steering along the course, and for its other modes; with any other word its mode is unknown. */
-const TRACK = ['route', 'track', 'nav', 'navigation']
-const NO_TRACK = ['standby', 'off', 'disabled', 'manual', 'auto', 'compass', 'heading', 'nodrift', 'gps', 'wind', 'vane', 'true wind', 'depthcontour', 'directcontrol']
+const PILOT_STATE = 'steering.autopilot.state'
+const PILOT = [PILOT_STATE, 'steering.autopilot.mode']
+/**
+ * Words for the pilot steering along the course, and for its other modes; with any other word its mode is unknown.
+ * `gps`: older pypilots follow a route in it (newer ones in `nav`).
+ */
+const TRACK = ['route', 'track', 'nav', 'navigation', 'gps']
+/** Not steering, whatever mode is selected. */
+const OFF = ['standby', 'off', 'disabled']
+const NO_TRACK = [...OFF, 'manual', 'auto', 'compass', 'heading', 'nodrift', 'wind', 'vane', 'true wind', 'depthcontour', 'directcontrol']
 const DISTANCE = 'navigation.course.calcValues.distance'
 const TIME_TO_GO = 'navigation.course.calcValues.timeToGo'
 /** Many a second: one of them will do. */
@@ -167,6 +173,7 @@ export class Course {
     const by = new Map<string, string[]>()
     for (const p of PILOT) {
       for (const [source, { value }] of this.statesOf(p)) {
+        if (p !== PILOT_STATE && by.get(source)?.some((w) => OFF.includes(w))) continue
         if (typeof value === 'string' && value) by.set(source, [...(by.get(source) ?? []), value.toLowerCase()])
       }
     }
