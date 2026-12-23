@@ -119,6 +119,13 @@ export interface MockBoat {
   deleted: Array<{ id: string; provider: string }>
   destination: { routeId: string; reverse: boolean; setAt: string; along: number | null } | null
   command: Record<string, unknown> | null
+  /** Positions asked for (contract 2.4), and what arrived. */
+  tracks: { requestId: string; gaps: Array<{ from: string | null; to: string }> } | null
+  trackParts: Array<Record<string, any>>
+  /** `features` of the last request for the plan. */
+  features: string | null
+  /** `only` of it: `tracks` while routes are not shared. */
+  only: string | null
   /** Course reports, newest last. */
   reports: Array<Record<string, any>>
   changed(): void
@@ -177,6 +184,10 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
     deleted: [],
     destination: null,
     command: null,
+    tracks: null,
+    trackParts: [],
+    features: null,
+    only: null,
     reports: [],
     changed() {
       for (const wake of [...waiting]) wake()
@@ -189,6 +200,7 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
       deleted: boat.deleted,
       destination: boat.destination,
       command: boat.command,
+      tracks: boat.tracks,
     }
     return { rev: createHash('sha256').update(JSON.stringify(plan)).digest('hex').slice(0, 16), ...plan }
   }
@@ -204,6 +216,8 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
     if (!(body ? body.boatId : url.searchParams.get('boatId'))) return send(res, 422, { error: 'invalid', message: 'boatId required' })
     if (path === 'plan' && req.method === 'GET') {
       const rev = url.searchParams.get('rev')
+      boat.features = url.searchParams.get('features')
+      boat.only = url.searchParams.get('only')
       if (planNow().rev === rev) {
         await new Promise<void>((resolve) => {
           const finish = () => {
@@ -218,6 +232,13 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
       }
       const plan = planNow()
       return plan.rev === rev ? send(res, 204) : send(res, 200, plan)
+    }
+    if (path === 'tracks' && req.method === 'PUT') {
+      if (body!.requestId !== boat.tracks?.requestId) return send(res, 409, { error: 'conflict' })
+      boat.trackParts.push(body!)
+      if (body!.done) boat.tracks = null
+      boat.changed()
+      return send(res, 204)
     }
     if (path === 'course' && req.method === 'PUT') {
       boat.reports.push(body!)
@@ -383,6 +404,8 @@ export async function startMockIngestServer(opts: MockOptions): Promise<MockInge
       boat.deleted = []
       boat.destination = null
       boat.command = null
+      boat.tracks = null
+      boat.trackParts = []
       boat.reports = []
       requests.length = 0
       flakyCounter = 0

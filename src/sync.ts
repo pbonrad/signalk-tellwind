@@ -1,6 +1,7 @@
 import type { BoatClient } from './client'
 import type { RouteShare } from './routes'
 import type { Change, Command, Destination, PlanRoute, Store, StoredRoute } from './store'
+import type { TrackSender, TracksWanted } from './tracks'
 import { backoffDelay } from './uploader'
 
 interface Plan {
@@ -9,6 +10,8 @@ interface Plan {
   deleted: Array<{ id: string; provider: string }>
   destination: Destination | null
   command: Command | null
+  /** Missing on servers before contract 2.4. */
+  tracks?: TracksWanted | null
 }
 
 const COMPARE_EVERY = 10 * 60_000
@@ -24,10 +27,24 @@ class Refused extends Error {
   }
 }
 
+/** `missing`: a 404 means there is no such route; else the server does not know the endpoint. */
+function checked<T extends { status: number; retryAfterMs: number | null }>(res: T, missing = false): T {
+  if (res.status === 401 || res.status === 403) throw new Ended(`the server refuses the API key (${res.status})`)
+  if (res.status === 404 && !missing) throw new Ended('the server is older than Tellwind 0.26')
+  if (res.status === 429 || res.status >= 500) throw new Refused(`HTTP ${res.status}`, res.retryAfterMs)
+  return res
+}
+
+function retryDelay(err: unknown, failures: number, o: { baseBackoffMs?: number; random?: () => number }): number {
+  const cap = err instanceof Refused ? 30 * 60_000 : 60_000 // no network: retrying costs the server nothing
+  return Math.max(backoffDelay(failures, o.baseBackoffMs ?? 5_000, cap, o.random ?? Math.random), Math.min((err as Refused).retryAfterMs ?? 0, 3_600_000))
+}
+
 export interface SyncOptions {
   client: BoatClient
   store: Store
   routes: RouteShare
+  tracks: TrackSender
   onCommand: (command: Command, receivedAt: number) => Promise<void>
   /** Monotonic ms. */
   now: () => number
@@ -62,6 +79,7 @@ export class Sync {
     this.stopped = true
     this.o.client.stop()
     this.wake?.()
+    await this.o.tracks.stop()
     await this.running
     await this.flushing?.catch(() => {})
   }
@@ -85,8 +103,7 @@ export class Sync {
           return
         }
         this.failures++
-        const cap = err instanceof Refused ? 30 * 60_000 : 60_000 // no network: retrying costs the server nothing
-        const delay = Math.max(backoffDelay(this.failures, this.o.baseBackoffMs ?? 5_000, cap, this.o.random ?? Math.random), Math.min((err as Refused).retryAfterMs ?? 0, 3_600_000))
+        const delay = retryDelay(err, this.failures, this.o)
         this.o.log(`routes and course: ${(err as Error).message}; again in ${Math.round(delay / 1000)} s`)
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, delay)
@@ -105,8 +122,8 @@ export class Sync {
     await this.deleteOnBoard()
     const wait = this.rev === null ? 0 : (this.o.waitSeconds ?? 50)
     const { changes } = this.o.store
-    const res = this.check(
-      await this.o.client.request('GET', 'plan', { query: { ...(this.rev === null ? {} : { rev: this.rev }), wait: String(wait) }, timeoutMs: (wait + 30) * 1000 }),
+    const res = checked(
+      await this.o.client.request('GET', 'plan', { query: { ...(this.rev === null ? {} : { rev: this.rev }), wait: String(wait), features: 'tracks' }, timeoutMs: (wait + 30) * 1000 }),
     )
     const receivedAt = this.o.now()
     if (res.status === 200) await this.apply(res.body as Plan, receivedAt, changes)
@@ -115,14 +132,6 @@ export class Sync {
       this.comparedAt = receivedAt
       await this.o.routes.compare((id) => this.deleted.some((d) => d.id === id))
     }
-  }
-
-  /** `missing`: a 404 means there is no such route; else the server does not know the endpoint. */
-  private check<T extends { status: number; retryAfterMs: number | null }>(res: T, missing = false): T {
-    if (res.status === 401 || res.status === 403) throw new Ended(`the server refuses the API key (${res.status})`)
-    if (res.status === 404 && !missing) throw new Ended('the server is older than Tellwind 0.26')
-    if (res.status === 429 || res.status >= 500) throw new Refused(`HTTP ${res.status}`, res.retryAfterMs)
-    return res
   }
 
   /** `changes`: made on board before the plan was asked for; later ones the server may not have known. */
@@ -140,7 +149,7 @@ export class Sync {
       if (keep(r.id)) continue
       const known = state.routes[r.id]
       if (known?.hash === r.hash && known.name === r.name && known.provider === r.provider) continue
-      const res = this.check(await this.o.client.request('GET', `routes/${r.id}`), true)
+      const res = checked(await this.o.client.request('GET', `routes/${r.id}`), true)
       if (res.status !== 200) continue // deleted meanwhile: the next plan says so
       if (keep(r.id)) continue // changed on board meanwhile
       state.routes[r.id] = res.body as StoredRoute
@@ -159,6 +168,7 @@ export class Sync {
     this.rev = outdated ? null : plan.rev // null: ask again at once
     await this.o.store.save()
     for (const id of announce) if (!state.routes[id] || state.routes[id]!.provider === null) this.o.routes.announce(id)
+    this.o.tracks.want(plan.tracks ?? null) // on its own: routes and the course never wait for it
     if (plan.command) await this.o.onCommand(plan.command, receivedAt)
   }
 
@@ -166,7 +176,7 @@ export class Sync {
   private async deleteOnBoard(): Promise<void> {
     for (const { id, provider } of [...this.deleted]) {
       if (!(await this.o.routes.deleteOnBoard(id, provider))) continue
-      this.check(await this.o.client.request('DELETE', `routes/${id}`))
+      checked(await this.o.client.request('DELETE', `routes/${id}`))
       this.deleted = this.deleted.filter((d) => d.id !== id)
     }
   }
@@ -189,10 +199,10 @@ export class Sync {
     const { client, store, routes, log } = this.o
     const { state } = store
     if (c.kind === 'delete') {
-      this.check(await client.request('DELETE', `routes/${c.id}`))
+      checked(await client.request('DELETE', `routes/${c.id}`))
       return
     }
-    const res = this.check(await client.request('PUT', `routes/${c.id}`, { body: { provider: c.provider, coordinates: c.coordinates } }))
+    const res = checked(await client.request('PUT', `routes/${c.id}`, { body: { provider: c.provider, coordinates: c.coordinates } }))
     if (res.status !== 200) {
       log(`route ${c.id} not taken by the server (HTTP ${res.status})`)
       if (c.provider === null) this.forget(c.id)
@@ -212,5 +222,64 @@ export class Sync {
   private forget(id: string): void {
     delete this.o.store.state.routes[id]
     this.o.routes.announce(id)
+  }
+}
+
+/**
+ * While routes are not shared: the same held-open request, for searches for tracks only. Knows nothing of routes and
+ * the course, so the plan's empty lists delete nothing.
+ */
+export class TracksOnly {
+  private stopped = false
+  private wake: (() => void) | null = null
+  private running: Promise<void> = Promise.resolve()
+
+  constructor(private readonly o: Pick<SyncOptions, 'client' | 'tracks' | 'log' | 'waitSeconds' | 'baseBackoffMs' | 'random'>) {}
+
+  start(): void {
+    this.running = this.run()
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true
+    this.o.client.stop()
+    this.wake?.()
+    await this.o.tracks.stop()
+    await this.running
+  }
+
+  private async run(): Promise<void> {
+    let rev: string | null = null
+    let failures = 0
+    while (!this.stopped) {
+      try {
+        const wait: number = rev === null ? 0 : (this.o.waitSeconds ?? 50)
+        const query = { features: 'tracks', only: 'tracks', wait: String(wait), ...(rev === null ? {} : { rev }) }
+        const res = checked(await this.o.client.request('GET', 'plan', { query, timeoutMs: (wait + 30) * 1000 }))
+        failures = 0
+        if (res.status === 204) continue
+        if (res.status !== 200) throw new Refused(`HTTP ${res.status}`, null)
+        const plan = res.body as Plan
+        if (plan.tracks === undefined) throw new Ended('the server is older than Tellwind 0.29')
+        rev = plan.rev
+        this.o.tracks.want(plan.tracks)
+      } catch (err) {
+        if (this.stopped) return
+        if (err instanceof Ended) {
+          this.stopped = true
+          this.o.log(`tracks: ${err.message}`)
+          return
+        }
+        const delay = retryDelay(err, ++failures, this.o)
+        this.o.log(`tracks: ${(err as Error).message}; again in ${Math.round(delay / 1000)} s`)
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay)
+          this.wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+      }
+    }
   }
 }

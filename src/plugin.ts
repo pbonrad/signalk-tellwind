@@ -12,7 +12,8 @@ import { Scheduler, type TickResult } from './scheduler'
 import { formatStatus } from './status'
 import { Store } from './store'
 import { subscribe, subscribePaths } from './subscription'
-import { Sync } from './sync'
+import { Sync, TracksOnly } from './sync'
+import { TrackSender } from './tracks'
 import { Uploader } from './uploader'
 import { readVessel, VesselReporter } from './vessel'
 
@@ -67,14 +68,27 @@ interface Run {
 export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugin {
   let run: Run | null = null
 
-  /** Routes shared with Signal K and its course (contract 2.3); undefined on Signal K servers without these APIs. */
-  const startBoatSync = async (current: Run, config: PluginConfig, boatId: string): Promise<Run['boat']> => {
+  /**
+   * The connection the server can ask through. `share`: routes and the course (contract 2.3); searches for tracks (2.4)
+   * always, as nothing is sent without somebody pressing the button in Tellwind (owner's decision: no setting).
+   */
+  const startBoatSync = async (current: Run, config: PluginConfig, boatId: string, share: boolean): Promise<Run['boat']> => {
     const monoNow = () => performance.now()
     const log = (m: string) => app.debug(m)
+    const client = new BoatClient({ serverUrl: config.serverUrl, apiKey: config.apiKey, boatId, userAgent: `${PLUGIN_ID}/${packageVersion()}` })
+    const tracks = new TrackSender({ app, client, log, ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}) })
+    const timing = {
+      ...(hooks.waitSeconds !== undefined ? { waitSeconds: hooks.waitSeconds } : {}),
+      ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}),
+    }
+    if (!share) {
+      const only = new TracksOnly({ client, tracks, log, ...timing })
+      only.start()
+      return { stop: () => only.stop() }
+    }
     const store = new Store(path.join(app.getDataDirPath(), 'routes.json'), log)
     await store.load()
     if (current.stopped) return undefined
-    const client = new BoatClient({ serverUrl: config.serverUrl, apiKey: config.apiKey, boatId, userAgent: `${PLUGIN_ID}/${packageVersion()}` })
     const course = new Course({
       app,
       store,
@@ -98,11 +112,11 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       client,
       store,
       routes,
+      tracks,
       onCommand: (command, receivedAt) => course.execute(command, receivedAt),
       now: monoNow,
       log,
-      ...(hooks.waitSeconds !== undefined ? { waitSeconds: hooks.waitSeconds } : {}),
-      ...(hooks.baseBackoffMs !== undefined ? { baseBackoffMs: hooks.baseBackoffMs } : {}),
+      ...timing,
     })
     app.registerResourceProvider({ type: 'routes', methods: routes.methods })
     subscribePaths(app, current.unsubscribes, COURSE_NUMBERS, 1000, (d) => course.onDelta(d), log)
@@ -281,9 +295,9 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
           void refreshStatus()
         })
         .then(async () => {
-          if (current.stopped || !config.shareRoutes || !canShare) return
+          if (current.stopped) return
           try {
-            current.boat = await startBoatSync(current, config, boatId)
+            current.boat = await startBoatSync(current, config, boatId, config.shareRoutes && canShare)
           } catch (err) {
             app.error(`Tellwind: routes and course not started: ${errMessage(err)}`) // logging goes on
           }

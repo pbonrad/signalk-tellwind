@@ -62,5 +62,8 @@
     "typescript": "7.0.2",
     "vitest": "5.1.1",
     "yaml": "2.9.1"
+  },
+  "dependencies": {
+    "@js-temporal/polyfill": "0.5.1"
   }
 }

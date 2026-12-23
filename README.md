@@ -120,6 +120,12 @@ To send the course to a plotter on NMEA 2000, also install `signalk-to-nmea2000`
 course messages; see
 [the server's README](https://github.com/pbonrad/tellwind-server#routes-and-course-on-the-instruments).
 
+### Tracks recorded by Signal K
+With Tellwind 0.29.0 or newer and Signal K 2.33 or newer: the plugin **Tracks** (`@signalk/tracks-plugin`) may have
+recorded passages from before Tellwind was installed. When you press *Look for tracks* on Tellwind's Imports page, this
+plugin sends the boat's own positions for the times Tellwind has no data for, and you choose there which tracks to import.
+Nothing is sent without being asked for, and nothing in Signal K changes. There is nothing to switch on.
+
 ## Getting started
 
 1. **A Tellwind server.** The plugin uploads to a server you run yourself, on a small VPS or a
@@ -228,7 +234,8 @@ The upload contract is specified in [`openapi/ingest.yaml`](openapi/ingest.yaml)
 ## Privacy and security
 
 - Only the values listed above, the vessel id, timestamps, the vessel details (MMSI, call
-  sign, dimensions; see *Vessel details*), Signal K's routes and the active course are sent. The Tellwind server never shows MMSI or
+  sign, dimensions; see *Vessel details*), Signal K's routes and the active course are sent, and, only when you look for tracks in Tellwind,
+  the boat's own positions recorded by Signal K. The Tellwind server never shows MMSI or
   call sign on public share pages.
 - Use an `https://` server URL; with `http://` the key travels unencrypted (the plugin warns).
 - The API key is never logged. Note that Signal K stores plugin settings, including the key,

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Tellwind Ingest API
-  version: 2.3.0
+  version: 2.4.0
   summary: Upload endpoint for the Tellwind Logger Signal K plugin.
   description: |
     The boat-side plugin (Tellwind Logger, `signalk-tellwind`) summarises selected
@@ -69,6 +69,12 @@ info:
       and never kept for later. The plugin refuses it while course control is switched off on
       the boat, while the pilot is in track mode, or while the plotter has a course of its own.
     - The plugin never engages a pilot. Nothing here is for navigation.
+
+    ## Tracks recorded by Signal K (contract 2.4)
+    Signal K 2.33 and newer can hold tracks from before this plugin was installed (Track API,
+    e.g. `@signalk/tracks-plugin`). When the boat's owner looks for them, the plan's `tracks`
+    names the times the server has no records for, and the plugin answers with the positions
+    in them: `PUT /api/v1/boat/tracks`. Nothing is sent without being asked for.
 
     ## Versioning
     `schemaVersion` describes the record format. This contract is version 2 (interval
@@ -284,6 +290,20 @@ paths:
         - { name: boatId, in: query, required: true, schema: { type: string, minLength: 1 } }
         - { name: rev, in: query, required: false, description: 'The plan the plugin has.', schema: { type: string } }
         - { name: wait, in: query, required: false, schema: { type: integer, minimum: 0, maximum: 55, default: 0 } }
+        - name: features
+          in: query
+          required: false
+          description: |
+            What the plugin can do beyond contract 2.3, comma-separated: `tracks` = it answers `tracks`
+            requests (2.4). Servers ignore names they don't know.
+          schema: { type: string }
+        - name: only
+          in: query
+          required: false
+          description: |
+            `tracks`: routes are not shared on this boat, only searches for tracks are answered (2.4). The plan's
+            other parts are then empty, and must not be taken as deletions.
+          schema: { type: string, enum: [tracks] }
       responses:
         '200':
           description: The plan; replaces the one before as a whole.
@@ -296,6 +316,7 @@ paths:
                 deleted: []
                 destination: { routeId: 5242d307-fbe8-4c65-9059-1f9df1ee126f, reverse: false, setAt: '2026-12-23T09:00:00.000Z', along: 0 }
                 command: null
+                tracks: null
         '204':
           description: Nothing changed within `wait` seconds.
         '401': { $ref: '#/components/responses/BoatUnauthorized' }
@@ -355,6 +376,32 @@ paths:
         '401': { $ref: '#/components/responses/BoatUnauthorized' }
         '403': { $ref: '#/components/responses/BoatForbidden' }
         '422': { $ref: '#/components/responses/BoatInvalid' }
+  /api/v1/boat/tracks:
+    put:
+      operationId: putBoatTracks
+      summary: Positions recorded by Signal K, as asked for in the plan
+      description: |
+        The answer to the plan's `tracks` request (contract 2.4): the own vessel's positions from
+        Signal K's Track API, only within the request's gaps, in as many parts as needed. The last
+        one has `done: true`, also when there is nothing to send or it did not work (`problem`).
+        Sending a part again changes nothing. The server only offers the tracks to the boat's owner;
+        nothing becomes part of the logbook until they import it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BoatTracksRequest' }
+      responses:
+        '204':
+          description: Stored.
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
+        '409':
+          description: The request is no longer open; the plugin stops sending.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/v1/boat/course:
     put:
       operationId: reportCourse
@@ -570,6 +617,50 @@ components:
           oneOf:
             - type: 'null'
             - $ref: '#/components/schemas/BoatCommand'
+        tracks:
+          description: Positions the server asks for; stays until answered with `done`. Missing on servers before contract 2.4.
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/BoatTracksWanted'
+    BoatTracksWanted:
+      type: object
+      required: [requestId, gaps]
+      properties:
+        requestId: { type: string, format: uuid }
+        gaps:
+          type: array
+          description: The times without records on the server, oldest first.
+          items:
+            type: object
+            required: [from, to]
+            properties:
+              from: { type: [string, 'null'], format: date-time, description: 'null: since the beginning.' }
+              to: { type: string, format: date-time }
+    BoatTracksRequest:
+      type: object
+      required: [boatId, requestId, points, done, problem]
+      properties:
+        boatId: { type: string, minLength: 1 }
+        requestId: { type: string, format: uuid }
+        points:
+          type: array
+          maxItems: 5000
+          description: '`[time, longitude, latitude]`, time in ms since 1970 (UTC).'
+          items:
+            type: array
+            prefixItems:
+              - { type: integer, minimum: 0 }
+              - { type: number, minimum: -180, maximum: 180 }
+              - { type: number, minimum: -90, maximum: 90 }
+            minItems: 3
+            maxItems: 3
+        done: { type: boolean, description: The last part. }
+        problem:
+          type: [string, 'null']
+          enum: [unsupported, no_provider, failed, null]
+          description: |
+            Why there are no (more) positions. unsupported: this Signal K server has no Track API
+            (before 2.33). no_provider: no plugin on board records tracks. failed: reading them failed.
     BoatDestination:
       type: object
       required: [routeId, reverse, setAt, along]
