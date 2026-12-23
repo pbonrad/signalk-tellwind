@@ -45,9 +45,11 @@ export interface State {
   outbox: Change[]
   /** `setAt` of the destination whose route was started on leaving: once each. */
   startedFor: string | null
+  /** The course started by Tellwind (route and direction): only that one is moved on. */
+  following: string | null
 }
 
-const empty = (): State => ({ routes: {}, aliases: {}, destination: null, outbox: [], startedFor: null })
+const empty = (): State => ({ routes: {}, aliases: {}, destination: null, outbox: [], startedFor: null, following: null })
 
 /** What the plugin knows of routes, kept on disk so it works without internet. Commands are never kept. */
 export class Store {

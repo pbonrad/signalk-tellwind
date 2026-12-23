@@ -79,6 +79,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       app,
       store,
       control: config.courseControl,
+      advanceInTrackMode: config.advanceInTrackMode,
       now: monoNow,
       send: async (report) => {
         try {

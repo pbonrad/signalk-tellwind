@@ -45,6 +45,7 @@ reply — use it to test idempotent resends.
 | `src/client.ts`, `src/store.ts` | `BoatClient` (HTTP for sync), `Store` (`routes.json`: the plan with its lines, id aliases, outbox; so routes and the start on leaving work offline) |
 | `src/routes.ts` | `RouteShare`: Signal K `routes` resource provider for Tellwind's routes, other providers' routes → Tellwind; the route being followed is frozen until the course ends |
 | `src/course.ts` | `Course`: report, start, stop, start on leaving, arrival. Every refusal lives here |
+| `src/advance.ts` | `Advance`: when a course moves on (reached, passed, missed; 3 fixes in a row must agree). Signal K ≤ 2.38 only raises an alert at a waypoint; newer servers with `autoAdvance` are left to do it |
 | `src/geo.ts` | `joinRoute`: the first waypoint to steer for |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader; a short first record 15 s after each start (`firstRecordMs`, owner's wish: saving the settings shows at once whether URL and key work; skipped when the boundary is < 30 s away), stamped with the whole second; every record's `intervalSeconds` = time since the start / the record before (≤ the interval) |
 | `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |
@@ -173,7 +174,7 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 - Queue lives under `app.getDataDirPath()`, never in the package directory.
 - **Never log or put the API key in status messages or errors.**
 - **Course:** never engage a pilot; never replace or stop a plotter's course; start and stop nothing while the pilot is in
-  Track mode; only with `courseControl` (off by default). A route is deleted in Tellwind only on an explicit delete delta (`null`).
+  Track mode, and move on to the next waypoint there only with `advanceInTrackMode` (off by default); only with `courseControl` (off by default). A route is deleted in Tellwind only on an explicit delete delta (`null`).
 - Signal K's resource and course APIs are feature-detected: older servers keep logging.
 - `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
   and abort in-flight requests.
@@ -189,7 +190,7 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 
 ## Settings
 serverUrl, apiKey, intervalMinutes (5), batteryIds ([]), stalenessSeconds (60),
-batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false).
+batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false), advanceInTrackMode (false).
 
 ## Process
 Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 wiring/lifecycle →

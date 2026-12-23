@@ -100,8 +100,15 @@ With Tellwind 0.26.0 or newer (older servers are left alone):
 - **Starting a course** (off until you switch it on): Tellwind's destination becomes the active course
   when the boat leaves, or when you press *Send to instruments* in Tellwind.
 
+- **Next waypoint:** a course started by Tellwind moves on when the boat is within 0.05 nm of the waypoint (less on
+  short legs), has passed it, or has missed it: it gets farther away, the one after it comes closer, and the boat is
+  nearer to the next leg. **In the pilot's Track mode it stays on its waypoint**, because the boat may turn: somebody
+  on board selects the next one (for example in Freeboard-SK), or you switch on the setting for it. Leave
+  Freeboard-SK's own setting to move on automatically off, or both may do it. Courses started on board are not
+  moved on.
+
 The plugin **never switches an autopilot on**, never replaces or stops a course set on a chart plotter,
-and changes nothing while the pilot is in Track (route) mode. But a pilot you set to Track yourself
+and changes nothing while the pilot is in Track (route) mode, unless you allow it to move on to the next waypoint there. But a pilot you set to Track yourself
 follows the active course, so check the route on the chart first. Not for navigation.
 
 To send the course to a plotter on NMEA 2000, also install `signalk-to-nmea2000` and switch on its
@@ -174,6 +181,7 @@ queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
 | Compress uploads (gzip) | on | Turn off only if your server does not support it. |
 | Share routes with Signal K | on | Routes in Tellwind and Signal K are kept the same, both ways. |
 | Let Tellwind start a course on the instruments | **off** | See *Routes and course*. |
+| Move on to the next waypoint also while the pilot is in Track mode | **off** | The pilot may turn the boat without asking. Try it with someone at the helm. |
 
 The boat is identified by its Signal K vessel id (*Server → Settings → Vessel*: UUID or MMSI).
 Saving the configuration restarts the plugin.

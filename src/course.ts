@@ -1,5 +1,6 @@
 import type { CourseInfo, Delta, ServerAPI } from '@signalk/server-api'
-import { distance, joinRoute, NM, toPosition, type Position } from './geo'
+import { Advance } from './advance'
+import { type Coordinate, distance, joinRoute, NM, toPosition, type Position } from './geo'
 import { lineOf } from './routes'
 import type { Command, Store } from './store'
 
@@ -65,6 +66,8 @@ export interface CourseOptions {
   store: Store
   /** The setting on the boat: without it the course is only reported. */
   control: boolean
+  /** The setting on the boat: move on to the next waypoint in Track mode too. */
+  advanceInTrackMode: boolean
   /** Monotonic ms. */
   now: () => number
   /** Sends a report; false when it did not arrive. */
@@ -90,6 +93,11 @@ export class Course {
   /** Under way since the course was started. */
   private sailed = false
   private followedKey = ''
+  private readonly advance = new Advance()
+  /** The followed line in the direction sailed, as Signal K has it. */
+  private line: { key: string; points: Coordinate[] } | null = null
+  /** The waypoint just left: a plotter that repeats the course may still show it. */
+  private left: Position | null = null
   private sent = { key: '', at: -Infinity, timed: false }
   private reporting: Promise<void> | null = null
   private retryAt = -Infinity
@@ -148,7 +156,7 @@ export class Course {
    */
   private get plotterCourse(): boolean {
     const ours = this.info?.activeRoute ? this.info.nextPoint?.position : undefined
-    return this.plotterPoints.some((p) => !isPosition(ours) || distance(p, ours) > SAME_POINT)
+    return this.plotterPoints.some((p) => ![ours, isPosition(ours) ? this.left : null].some((o) => isPosition(o) && distance(p, o) <= SAME_POINT))
   }
 
   /** The id of the route Signal K follows, null without one. */
@@ -162,6 +170,7 @@ export class Course {
     if (key === this.followedKey) return
     this.followedKey = key
     this.sailed = false
+    this.left = null
     this.o.onCourse()
   }
 
@@ -174,6 +183,7 @@ export class Course {
       return
     }
     await this.watchMovement()
+    await this.moveOn()
     void this.report() // the network may be slow or gone: movement is watched on
   }
 
@@ -197,6 +207,52 @@ export class Course {
         await this.leave()
       }
     }
+  }
+
+  /**
+   * On to the next waypoint, for a course started by Tellwind. Later Signal K servers do it themselves (`autoAdvance`).
+   * In Track mode only with the setting: the boat may turn.
+   */
+  private async moveOn(): Promise<void> {
+    const route = this.info?.activeRoute
+    const fix = this.latest.get(POSITION)
+    const position = this.position
+    const { state } = this.o.store
+    if (!this.o.control || !route || !fix || !position || !state.following || 'autoAdvance' in this.info!) return
+    if (state.following !== this.followedKey) {
+      state.following = null // somebody chose another route
+      await this.o.store.save()
+      return
+    }
+    if (route.pointIndex === null || route.pointIndex >= route.pointTotal - 1) return
+    const key = this.followedKey
+    if (this.line?.key !== key) {
+      try {
+        const line = lineOf(await this.o.app.resourcesApi.getResource('routes', this.followed!))
+        if (!line) return
+        this.line = { key, points: route.reverse ? [...line].reverse() : line }
+      } catch (err) {
+        this.o.log(`route not read: ${(err as Error).message}`)
+        return
+      }
+    }
+    if (this.line.points.length !== route.pointTotal) return
+    const start = this.info?.previousPoint?.position
+    const from = route.pointIndex
+    // also while it may not move on: the closest it came to the waypoint counts afterwards
+    const to = this.advance.next(key, this.line.points, from, isPosition(start) ? start : null, position, fix.at)
+    if (to === from || this.plotterCourse || (this.pilotInTrackMode && !this.o.advanceInTrackMode)) return
+    const point = this.info?.nextPoint?.position
+    const result = await this.act(async () => {
+      // meanwhile stopped, changed, or moved on by someone on board
+      if (this.followedKey !== key || this.info?.activeRoute?.pointIndex !== from) return 'other_course'
+      if (this.pilotInTrackMode && !this.o.advanceInTrackMode) return 'pilot_in_track_mode'
+      await this.o.app.activateRoute({ href: route.href, reverse: !!route.reverse, pointIndex: to })
+      this.left = isPosition(point) ? point : null
+      await this.readCourse()
+      return 'started'
+    })
+    this.o.log(`waypoint ${from + 1} done, on to ${to + 1}: ${result}`)
   }
 
   private async leave(): Promise<void> {
@@ -234,7 +290,7 @@ export class Course {
       if (this.pilotInTrackMode) return 'pilot_in_track_mode'
       if (this.plotterCourse) return 'plotter_course'
       if (this.info?.nextPoint) {
-        if (this.followed === routeId && !!this.info.activeRoute?.reverse === reverse) return 'started'
+        if (this.followed === routeId && !!this.info.activeRoute?.reverse === reverse) return this.started()
         if (!replace) return 'other_course'
       }
       // the line as Signal K will follow it
@@ -245,8 +301,15 @@ export class Course {
       if (this.pilotInTrackMode) return 'pilot_in_track_mode' // reading the route took a moment
       await this.o.app.activateRoute({ href: `/resources/routes/${routeId}`, reverse, pointIndex })
       await this.readCourse()
-      return this.followed === routeId ? 'started' : 'failed'
+      return this.followed === routeId ? this.started() : 'failed'
     })
+  }
+
+  private async started(): Promise<CommandResult> {
+    this.line = null
+    this.o.store.state.following = this.followedKey
+    await this.o.store.save()
+    return 'started'
   }
 
   stop(): Promise<CommandResult> {

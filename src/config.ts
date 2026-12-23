@@ -14,6 +14,7 @@ export interface PluginConfig {
   gzip: boolean
   shareRoutes: boolean
   courseControl: boolean
+  advanceInTrackMode: boolean
 }
 
 export const DEFAULTS = {
@@ -25,6 +26,7 @@ export const DEFAULTS = {
   gzip: true,
   shareRoutes: true,
   courseControl: false,
+  advanceInTrackMode: false,
 } as const
 
 export const PLUGIN_DESCRIPTION =
@@ -140,6 +142,15 @@ export const schema = {
         'check every route on the chart. Needs "Share routes with Signal K". Default off.',
       default: DEFAULTS.courseControl,
     },
+    advanceInTrackMode: {
+      type: 'boolean',
+      title: 'Move on to the next waypoint also while the pilot is in Track mode',
+      description:
+        'A course started by Tellwind moves on when a waypoint is reached, passed or missed. In Track mode the pilot may ' +
+        'then turn the boat to the next leg without asking. Off: in Track mode the course stays on its waypoint until ' +
+        'somebody on board selects the next one or takes the pilot out of Track mode. Try it with someone at the helm. Default off.',
+      default: DEFAULTS.advanceInTrackMode,
+    },
   },
 } as const
 
@@ -202,6 +213,7 @@ export function parseConfig(raw: unknown): ParsedConfig {
       gzip: typeof r.gzip === 'boolean' ? r.gzip : DEFAULTS.gzip,
       shareRoutes: typeof r.shareRoutes === 'boolean' ? r.shareRoutes : DEFAULTS.shareRoutes,
       courseControl: r.courseControl === true,
+      advanceInTrackMode: r.advanceInTrackMode === true,
     },
     errors,
     warnings,

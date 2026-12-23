@@ -37,6 +37,7 @@ describe('plugin metadata', () => {
       'gzip',
       'shareRoutes',
       'courseControl',
+      'advanceInTrackMode',
     ])
   })
 
