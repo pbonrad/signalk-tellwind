@@ -58,7 +58,7 @@ describe('starting a course', () => {
   it('activates the route at the waypoint ahead and reports it', async () => {
     const t = setup()
     await t.course.execute(command, t.at())
-    expect(t.sk.course.activated).toEqual([{ href: `/resources/routes/${R1}`, reverse: false, pointIndex: 0 }])
+    expect(t.sk.course.activated).toEqual([{ href: `/resources/routes/${R1}`, reverse: false, pointIndex: 0, arrivalCircle: 93 }])
     expect(t.sent.at(-1)).toMatchObject({ control: true, course: { source: 'signalk', routeId: R1, pointIndex: 0, pointTotal: 3 }, command: { id: command.id, result: 'started' } })
     await t.course.execute(command, t.at()) // the same command again: once is enough
     expect(t.sk.course.activated).toHaveLength(1)
@@ -385,5 +385,24 @@ describe('on to the next waypoint', () => {
     await t.go(54.0495)
     expect(t.index()).toBe(2)
     expect(await t.course.stop()).toBe('stopped')
+  })
+
+  it('an earlier waypoint selected on board stands until the boat has been there', async () => {
+    const t = await underway()
+    await t.go(54.0495)
+    await t.go(54.06)
+    expect(t.index()).toBe(2)
+    await t.sk.app.activateRoute({ href: `/resources/routes/${R1}`, reverse: false, pointIndex: 1 })
+    await t.go(54.061)
+    await t.go(54.055)
+    expect(t.index()).toBe(1)
+    await t.go(54.0503)
+    expect(t.index()).toBe(2)
+  })
+
+  it('gives Signal K the arrival circle of each waypoint', async () => {
+    const t = await underway()
+    await t.go(54.0495)
+    expect(t.sk.course.activated.map((a) => a.arrivalCircle)).toEqual([93, 93])
   })
 })

@@ -45,7 +45,7 @@ reply — use it to test idempotent resends.
 | `src/client.ts`, `src/store.ts` | `BoatClient` (HTTP for sync), `Store` (`routes.json`: the plan with its lines, id aliases, outbox; so routes and the start on leaving work offline) |
 | `src/routes.ts` | `RouteShare`: Signal K `routes` resource provider for Tellwind's routes, other providers' routes → Tellwind; the route being followed is frozen until the course ends |
 | `src/course.ts` | `Course`: report, start, stop, start on leaving, arrival. Every refusal lives here |
-| `src/advance.ts` | `Advance`: when a course moves on (reached, passed, missed; 3 fixes in a row must agree). Signal K ≤ 2.38 only raises an alert at a waypoint; newer servers with `autoAdvance` are left to do it |
+| `src/advance.ts` | `Advance`: when a course moves on (reached, passed, missed; 3 fixes in a row must agree; a waypoint selected on board stands until the boat has been there) and the arrival circle given to Signal K. Signal K ≤ 2.38 only raises an alert at a waypoint; newer servers with `autoAdvance` are left to do it |
 | `src/geo.ts` | `joinRoute`: the first waypoint to steer for |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader; a short first record 15 s after each start (`firstRecordMs`, owner's wish: saving the settings shows at once whether URL and key work; skipped when the boundary is < 30 s away), stamped with the whole second; every record's `intervalSeconds` = time since the start / the record before (≤ the interval) |
 | `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |

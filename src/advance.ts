@@ -25,27 +25,38 @@ function toLeg(p: Point, end: Point): number {
   return Math.hypot(p.x - f * end.x, p.y - f * end.y)
 }
 
-/** Reached, or passed not far from it: beyond the line through the waypoint at right angles to the leg that leads there. */
-export function passed(boat: Position, from: Position | null, point: Position, next: Position): boolean {
-  const legs = [distance(point, next), ...(from ? [distance(from, point)] : [])].filter((d) => d > 1)
-  if (distance(boat, point) <= Math.min(CIRCLE, Math.max(MIN_CIRCLE, Math.min(...legs) / 2))) return true
-  if (!from) return false
+/** How close (m) counts as having reached a waypoint; also the arrival circle given to Signal K. */
+export function arrivalCircle(from: Position | null, point: Position, next: Position | null): number {
+  const legs = [next, from].filter((p): p is Position => p !== null).map((p) => distance(point, p)).filter((d) => d > 1)
+  return Math.min(CIRCLE, Math.max(MIN_CIRCLE, Math.min(...legs) / 2))
+}
+
+/** Beyond the line through the waypoint at right angles to the leg that leads there (m; negative before it), and how far to its side. */
+function beyondLine(boat: Position, from: Position | null, point: Position): { beyond: number; abeam: number } | null {
+  if (!from) return null
   const plane = around(point)
   const [b, f] = [plane(boat), plane(from)]
   const length = Math.hypot(f.x, f.y)
-  if (length < 1) return false
-  const beyond = -(b.x * f.x + b.y * f.y) / length
-  const abeam = Math.abs(b.x * f.y - b.y * f.x) / length
-  return beyond > 0 && abeam <= ABEAM
+  if (length < 1) return null
+  return { beyond: -(b.x * f.x + b.y * f.y) / length, abeam: Math.abs(b.x * f.y - b.y * f.x) / length }
 }
 
 /**
  * When a course moves on to the route's next waypoint (Signal K up to 2.38 only raises an alert there): it is reached,
  * passed, or missed. Missed (owner's idea): the boat gets away from it and closer to the one after it. A long tack does
  * that too, well before the waypoint; so the boat must also be nearer to the next leg than to the one it is on.
+ *
+ * A waypoint selected on board stands: one already behind the boat counts as reached only when the boat comes back to it,
+ * and as passed or missed only after it has been before it again.
  */
 export class Advance {
-  private key = ''
+  private route = ''
+  private index = -1
+  /** The waypoint asked for last: any other one was selected on board. */
+  private asked = -1
+  /** What counts at a waypoint selected on board: the boat has been away from it, and before it. */
+  private away = true
+  private before = true
   private closest = { distance: Infinity, next: Infinity }
   private fixes = 0
   private lastFix = NaN
@@ -55,25 +66,40 @@ export class Advance {
    * `points`: in the direction sailed; `before`: where the leg to the first point starts; `fixAt`: when the boat was there.
    */
   next(route: string, points: readonly Coordinate[], index: number, before: Position | null, boat: Position, fixAt: number): number {
-    const key = `${route} ${index}`
-    if (key !== this.key) {
-      this.key = key
+    if (route !== this.route || index !== this.index) {
+      this.away = this.before = route !== this.route || index === this.asked
+      this.route = route
+      this.index = index
       this.closest = { distance: Infinity, next: Infinity }
       this.fixes = 0
     }
     if (fixAt === this.lastFix || index < 0 || index >= points.length - 1) return index
     this.lastFix = fixAt
     const at = (i: number): Position | null => (i < 0 ? before : toPosition(points[i]!))
-    const hasPassed = (i: number) => passed(boat, at(i - 1), at(i)!, at(i + 1)!)
-    if (!hasPassed(index) && !this.missed(boat, at(index - 1), at(index)!, at(index + 1)!)) {
+    const reached = (i: number) => distance(boat, at(i)!) <= arrivalCircle(at(i - 1), at(i)!, at(i + 1))
+    const passed = (i: number) => {
+      const line = beyondLine(boat, at(i - 1), at(i)!)
+      return !!line && line.beyond > 0 && line.abeam <= ABEAM
+    }
+    if (!reached(index)) {
+      this.away = true
+      if (!((beyondLine(boat, at(index - 1), at(index)!)?.beyond ?? 0) > 0)) this.before = true
+    }
+    if (!(this.away && reached(index)) && !(this.before && (passed(index) || this.missed(boat, at(index - 1), at(index)!, at(index + 1)!)))) {
       this.fixes = 0
       return index
     }
     if (++this.fixes < FIXES) return index
     this.fixes = 0
     let to = index + 1
-    while (to < points.length - 1 && hasPassed(to)) to++ // short legs: several at once
+    while (to < points.length - 1 && (reached(to) || passed(to))) to++ // short legs: several at once
+    this.asked = to
     return to
+  }
+
+  /** A course was started: its waypoint is not one selected on board. */
+  started(): void {
+    this.route = ''
   }
 
   private missed(boat: Position, from: Position | null, point: Position, next: Position): boolean {

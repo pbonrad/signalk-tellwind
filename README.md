@@ -102,7 +102,8 @@ With Tellwind 0.26.0 or newer (older servers are left alone):
 
 - **Next waypoint:** a course started by Tellwind moves on when the boat is within 0.05 nm of the waypoint (less on
   short legs), has passed it, or has missed it: it gets farther away, the one after it comes closer, and the boat is
-  nearer to the next leg. **In the pilot's Track mode it stays on its waypoint**, because the boat may turn: somebody
+  nearer to the next leg. An earlier waypoint you select on board stands until the boat has been back there. At each
+  waypoint Signal K raises its arrival alert. **In the pilot's Track mode it stays on its waypoint**, because the boat may turn: somebody
   on board selects the next one (for example in Freeboard-SK), or you switch on the setting for it. Leave
   Freeboard-SK's own setting to move on automatically off, or both may do it. Courses started on board are not
   moved on.

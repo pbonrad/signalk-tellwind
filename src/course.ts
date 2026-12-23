@@ -1,5 +1,5 @@
 import type { CourseInfo, Delta, ServerAPI } from '@signalk/server-api'
-import { Advance } from './advance'
+import { Advance, arrivalCircle } from './advance'
 import { type Coordinate, distance, joinRoute, NM, toPosition, type Position } from './geo'
 import { lineOf } from './routes'
 import type { Command, Store } from './store'
@@ -60,6 +60,12 @@ const ECHO = 'courseApi'
 const isPosition = (v: unknown): v is Position =>
   !!v && typeof v === 'object' && Number.isFinite((v as Position).latitude) && Number.isFinite((v as Position).longitude)
 const positive = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
+
+/** Signal K tells of an arrival (an alert, which plotters may show too) only with a circle. */
+const circleAt = (points: readonly Coordinate[], i: number): number => {
+  const at = (n: number) => (points[n] ? toPosition(points[n]!) : null)
+  return Math.round(arrivalCircle(at(i - 1), at(i)!, at(i + 1)))
+}
 
 export interface CourseOptions {
   app: ServerAPI
@@ -224,7 +230,7 @@ export class Course {
       await this.o.store.save()
       return
     }
-    if (route.pointIndex === null || route.pointIndex >= route.pointTotal - 1) return
+    if (route.pointIndex === null) return
     const key = this.followedKey
     if (this.line?.key !== key) {
       try {
@@ -236,18 +242,19 @@ export class Course {
         return
       }
     }
-    if (this.line.points.length !== route.pointTotal) return
+    const { points } = this.line
+    if (points.length !== route.pointTotal) return
     const start = this.info?.previousPoint?.position
     const from = route.pointIndex
     // also while it may not move on: the closest it came to the waypoint counts afterwards
-    const to = this.advance.next(key, this.line.points, from, isPosition(start) ? start : null, position, fix.at)
+    const to = this.advance.next(key, points, from, isPosition(start) ? start : null, position, fix.at)
     if (to === from || this.plotterCourse || (this.pilotInTrackMode && !this.o.advanceInTrackMode)) return
     const point = this.info?.nextPoint?.position
     const result = await this.act(async () => {
       // meanwhile stopped, changed, or moved on by someone on board
       if (this.followedKey !== key || this.info?.activeRoute?.pointIndex !== from) return 'other_course'
       if (this.pilotInTrackMode && !this.o.advanceInTrackMode) return 'pilot_in_track_mode'
-      await this.o.app.activateRoute({ href: route.href, reverse: !!route.reverse, pointIndex: to })
+      await this.o.app.activateRoute({ href: route.href, reverse: !!route.reverse, pointIndex: to, arrivalCircle: circleAt(points, to) })
       this.left = isPosition(point) ? point : null
       await this.readCourse()
       return 'started'
@@ -296,10 +303,11 @@ export class Course {
       // the line as Signal K will follow it
       const line = lineOf(await this.o.app.resourcesApi.getResource('routes', routeId))
       if (!line) return 'unknown_route'
-      const { pointIndex, offset } = joinRoute(reverse ? [...line].reverse() : line, position, along ?? 0)
+      const points = reverse ? [...line].reverse() : line
+      const { pointIndex, offset } = joinRoute(points, position, along ?? 0)
       if (offset > NEAR_ROUTE) return 'not_near'
       if (this.pilotInTrackMode) return 'pilot_in_track_mode' // reading the route took a moment
-      await this.o.app.activateRoute({ href: `/resources/routes/${routeId}`, reverse, pointIndex })
+      await this.o.app.activateRoute({ href: `/resources/routes/${routeId}`, reverse, pointIndex, arrivalCircle: circleAt(points, pointIndex) })
       await this.readCourse()
       return this.followed === routeId ? this.started() : 'failed'
     })
@@ -307,6 +315,7 @@ export class Course {
 
   private async started(): Promise<CommandResult> {
     this.line = null
+    this.advance.started()
     this.o.store.state.following = this.followedKey
     await this.o.store.save()
     return 'started'

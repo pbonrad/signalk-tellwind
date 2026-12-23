@@ -66,4 +66,44 @@ describe('moving on to the next waypoint', () => {
   it('never beyond the last one', () => {
     expect(sail(north, [[0, 100], [0, 21_000]])).toBe(2)
   })
+
+  describe('a waypoint selected on board, already behind the boat', () => {
+    /** Reaches the first waypoint, sails on, selects it again, then sails `way`. */
+    const back = (way: number[][], from: [number, number] = [0, 5800]) => {
+      const advance = new Advance()
+      const points = north.map(([x, y]) => at(x!, y!))
+      let fix = 0
+      let index = 1
+      const go = (path: number[][]) => {
+        for (let i = 1; i < path.length; i++) {
+          const [[ax, ay], [bx, by]] = [path[i - 1]!, path[i]!] as [[number, number], [number, number]]
+          const steps = Math.ceil(Math.hypot(bx - ax, by - ay) / 10)
+          for (let s = 0; s <= steps; s++) index = advance.next('r', points, index, null, boatAt(ax + ((bx - ax) * s) / steps, ay + ((by - ay) * s) / steps), fix++)
+        }
+      }
+      go([[0, 100], from])
+      expect(index).toBe(2)
+      index = 1
+      go([from, ...way])
+      return index
+    }
+
+    it('stays while the boat sails on, turns and tacks back to it', () => {
+      expect(back([[0, 6500], [600, 6200], [-500, 5600], [200, 5300]])).toBe(1)
+    })
+
+    it('done once the boat is there', () => {
+      expect(back([[0, 5050]])).toBe(2)
+    })
+
+    it('done when it is passed from before again', () => {
+      expect(back([[600, 5500], [300, 4500]])).toBe(1)
+      expect(back([[600, 5500], [300, 4500], [300, 5100]])).toBe(2)
+    })
+
+    it('selected while still beside it: the boat has to leave and come back', () => {
+      expect(back([[0, 5010]], [0, 5040])).toBe(1)
+      expect(back([[0, 5300], [0, 5020]], [0, 5040])).toBe(2)
+    })
+  })
 })
