@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Tellwind Ingest API
-  version: 2.2.0
+  version: 2.3.0
   summary: Upload endpoint for the Tellwind Logger Signal K plugin.
   description: |
     The boat-side plugin (Tellwind Logger, `signalk-tellwind`) summarises selected
@@ -53,6 +53,22 @@ info:
     call sign, dimensions; Server → Settings → Vessel) to `PUT /api/v1/vessel`: once after
     a start and whenever it changes. Each report replaces the previous one. A server
     without this endpoint answers 404; the plugin then stops sending it until restarted.
+
+    ## Routes and course (contract 2.3)
+    The plugin keeps the boat's planned routes the same in Tellwind and in Signal K
+    (Resources API) and can start one of them as Signal K's course (Course API), from where
+    other plugins pass it on to plotters and pilots. The boat is behind a router, so the
+    plugin asks: `GET /api/v1/boat/plan` is held open by the server until something changes.
+    Same API key and `boatId` rules as ingest. A server without these endpoints answers 404;
+    the plugin then stops asking until restarted.
+
+    - Route ids are UUIDs, the same on both sides. `provider` names the Signal K plugin that
+      stores a route; `null` = the route is Tellwind's and this plugin provides it.
+    - A route is deleted only by an explicit deletion, never because a list lacks it.
+    - A command must be carried out within `expiresInSeconds` of the answer that brought it,
+      and never kept for later. The plugin refuses it while course control is switched off on
+      the boat, while the pilot is in track mode, or while the plotter has a course of its own.
+    - The plugin never engages a pilot. Nothing here is for navigation.
 
     ## Versioning
     `schemaVersion` describes the record format. This contract is version 2 (interval
@@ -257,8 +273,122 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429':
           description: Rate limited (shared with ingest); the plugin tries again later.
+  /api/v1/boat/plan:
+    get:
+      operationId: getBoatPlan
+      summary: The boat's routes, destination and open command
+      description: |
+        Answers at once when `rev` is missing or differs from the current plan's; else holds
+        the request until the plan changes, at most `wait` seconds (204).
+      parameters:
+        - { name: boatId, in: query, required: true, schema: { type: string, minLength: 1 } }
+        - { name: rev, in: query, required: false, description: 'The plan the plugin has.', schema: { type: string } }
+        - { name: wait, in: query, required: false, schema: { type: integer, minimum: 0, maximum: 55, default: 0 } }
+      responses:
+        '200':
+          description: The plan; replaces the one before as a whole.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoatPlan' }
+              example:
+                rev: 3b1f0c
+                routes: [{ id: 5242d307-fbe8-4c65-9059-1f9df1ee126f, name: Lelystad - Stavoren, hash: 9f2c, provider: null }]
+                deleted: []
+                destination: { routeId: 5242d307-fbe8-4c65-9059-1f9df1ee126f, reverse: false, setAt: '2026-12-23T09:00:00.000Z', along: 0 }
+                command: null
+        '204':
+          description: Nothing changed within `wait` seconds.
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
+  /api/v1/boat/routes/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getBoatRoute
+      summary: A route with its line
+      parameters:
+        - { name: boatId, in: query, required: true, schema: { type: string, minLength: 1 } }
+      responses:
+        '200':
+          description: The route.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoatRoute' }
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
+        '404':
+          description: No such route (`error` is `not_found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    put:
+      operationId: putBoatRoute
+      summary: A route made or changed on board
+      description: |
+        A line the boat already has is not stored twice: the answer's `id` is the route that
+        counts. A route deleted in Tellwind and not yet deleted on board is refused as `deleted`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BoatRouteRequest' }
+      responses:
+        '200':
+          description: Stored, or why not.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoatRouteResponse' }
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
+    delete:
+      operationId: deleteBoatRoute
+      summary: A route deleted on board
+      description: Also confirms a deletion listed in the plan. Deleting an unknown route succeeds.
+      parameters:
+        - { name: boatId, in: query, required: true, schema: { type: string, minLength: 1 } }
+      responses:
+        '204':
+          description: Gone.
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
+  /api/v1/boat/course:
+    put:
+      operationId: reportCourse
+      summary: The course Signal K is following
+      description: Sent after a start, on every change and once a minute while a course is active. Never queued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BoatCourseReport' }
+      responses:
+        '204':
+          description: Stored; replaces the report before.
+        '401': { $ref: '#/components/responses/BoatUnauthorized' }
+        '403': { $ref: '#/components/responses/BoatForbidden' }
+        '422': { $ref: '#/components/responses/BoatInvalid' }
 
 components:
+  responses:
+    BoatUnauthorized:
+      description: Missing or invalid API key.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BoatForbidden:
+      description: Key is valid but not allowed for this boatId.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BoatInvalid:
+      description: Invalid request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   securitySchemes:
     bearerAuth:
       type: http
@@ -408,6 +538,139 @@ components:
         stored:
           type: array
           items: { type: string }
+    BoatPlan:
+      type: object
+      required: [rev, routes, deleted, destination, command]
+      properties:
+        rev: { type: string, description: 'Changes with the plan (`along` and `expiresInSeconds` left out).' }
+        routes:
+          type: array
+          items:
+            type: object
+            required: [id, name, hash, provider]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string, description: 'Its ends, e.g. "Lelystad - Stavoren": a route can be sailed both ways.' }
+              hash: { type: string, description: Changes with the line. }
+              provider: { type: [string, 'null'] }
+        deleted:
+          type: array
+          description: Routes of other providers deleted in Tellwind, to be deleted on board and confirmed.
+          items:
+            type: object
+            required: [id, provider]
+            properties:
+              id: { type: string, format: uuid }
+              provider: { type: string }
+        destination:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/BoatDestination'
+        command:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/BoatCommand'
+    BoatDestination:
+      type: object
+      required: [routeId, reverse, setAt, along]
+      properties:
+        routeId: { type: string, format: uuid }
+        reverse: { type: boolean }
+        setAt: { type: string, format: date-time }
+        along:
+          type: [number, 'null']
+          description: |
+            How far along the route (m, in the direction sailed) the server last saw the boat.
+            Tells apart the passes of a route that leads past the same spot twice.
+    BoatCommand:
+      type: object
+      required: [id, action, expiresInSeconds]
+      properties:
+        id: { type: string }
+        action: { type: string, enum: [start, stop] }
+        routeId: { type: [string, 'null'], description: 'start: the route to follow.' }
+        reverse: { type: boolean }
+        along: { type: [number, 'null'] }
+        replace: { type: boolean, description: 'start: may replace another course set through Signal K (never the plotter''s).' }
+        expiresInSeconds: { type: number, minimum: 0 }
+    BoatRoute:
+      type: object
+      required: [id, name, hash, provider, startName, endName, distance, coordinates]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        hash: { type: string }
+        provider: { type: [string, 'null'] }
+        startName: { type: [string, 'null'] }
+        endName: { type: [string, 'null'] }
+        distance: { type: number, description: m }
+        coordinates: { $ref: '#/components/schemas/Line' }
+    Line:
+      type: array
+      minItems: 2
+      maxItems: 20000
+      description: '`[longitude, latitude]`'
+      items:
+        type: array
+        minItems: 2
+        maxItems: 3
+        items: { type: number, minimum: -180, maximum: 180 }
+    BoatRouteRequest:
+      type: object
+      required: [boatId, provider, coordinates]
+      properties:
+        boatId: { type: string, minLength: 1 }
+        provider: { type: [string, 'null'], maxLength: 100 }
+        coordinates: { $ref: '#/components/schemas/Line' }
+    BoatRouteResponse:
+      type: object
+      required: [id, outcome]
+      properties:
+        id: { type: string, format: uuid }
+        outcome: { type: string, enum: [added, updated, unchanged, deleted] }
+    BoatCourseReport:
+      type: object
+      required: [boatId, control, pilotInTrackMode, course, command]
+      properties:
+        boatId: { type: string, minLength: 1 }
+        control: { type: boolean, description: Tellwind may start a course (the plugin's setting on the boat). }
+        pilotInTrackMode: { type: boolean }
+        course:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/BoatCourse'
+        command:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/BoatCommandResult'
+    BoatCourse:
+      type: object
+      required: [source, routeId, reverse, pointIndex, pointTotal, position, name, distance, timeToGo]
+      properties:
+        source:
+          type: string
+          enum: [signalk, plotter]
+          description: Set through Signal K (this plugin, Freeboard-SK …), or by a plotter on the boat's network.
+        routeId: { type: [string, 'null'], description: 'A route of the plan; null: another route, or a single point.' }
+        reverse: { type: boolean }
+        pointIndex: { type: [integer, 'null'], minimum: 0, description: 'Of the next waypoint, in the direction sailed.' }
+        pointTotal: { type: [integer, 'null'], minimum: 1 }
+        position:
+          description: The next waypoint.
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Position'
+        name: { type: [string, 'null'], maxLength: 200 }
+        distance: { type: [number, 'null'], minimum: 0, description: 'm to the next waypoint' }
+        timeToGo: { type: [number, 'null'], minimum: 0, description: 's to the next waypoint' }
+    BoatCommandResult:
+      type: object
+      required: [id, result]
+      properties:
+        id: { type: string }
+        result:
+          type: string
+          enum: [started, stopped, disabled, expired, no_position, not_near, pilot_in_track_mode, plotter_course, other_course, unknown_route, failed]
     IngestResponse:
       type: object
       required: [accepted, duplicates]
