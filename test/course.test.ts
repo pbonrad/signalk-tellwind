@@ -15,7 +15,7 @@ const route = (id: string, over: Partial<StoredRoute> = {}): StoredRoute => ({
 })
 const validReport = validator('BoatCourseReport')
 
-function setup(control = true, advanceInTrackMode = false) {
+function setup(control = true, advanceInTrackMode = false, pilot: string | null = 'standby', ignoreUnknownPilot = false) {
   const sk = createFakeSignalK()
   const store = new Store(path.join(sk.dataDir, 'routes.json'))
   store.state.routes = { [R1]: route(R1), [R2]: route(R2, { coordinates: [[10, 54], [10.1, 54], [10.2, 54]] }) }
@@ -23,7 +23,7 @@ function setup(control = true, advanceInTrackMode = false) {
   let online = true
   const sent: CourseReport[] = []
   const course: Course = new Course({
-    app: sk.app, store, control, advanceInTrackMode, now: () => now,
+    app: sk.app, store, control, advanceInTrackMode, ignoreUnknownPilot, now: () => now,
     send: async (r) => {
       expect(validReport({ boatId: 'urn:b', ...r })).toBeNull()
       if (online) sent.push(structuredClone(r))
@@ -44,6 +44,7 @@ function setup(control = true, advanceInTrackMode = false) {
     }
   }
   see({ 'navigation.position': { latitude: 53.999, longitude: 10 } })
+  if (pilot) see({ 'steering.autopilot.state': pilot })
   return { sk, store, course, routes, sent, see, sail, pass: (s: number) => (now += s * 1000), at: () => now, setOnline: (v: boolean) => (online = v) }
 }
 const bound = (over = {}) => ({ routeId: R1, reverse: false, setAt: '2026-12-23T09:00:00.000Z', along: 0, ...over })
@@ -205,7 +206,7 @@ describe('reporting', () => {
   it('at the start, on changes, and once a minute while a course is active', async () => {
     const t = setup()
     await t.sail(120, 0)
-    expect(t.sent).toEqual([{ control: true, pilotInTrackMode: false, course: null, command: null }])
+    expect(t.sent).toEqual([{ control: true, pilotInTrackMode: false, pilotModeUnknown: false, course: null, command: null }])
     t.see({ [PLOTTER]: { latitude: 55, longitude: 11 } })
     await t.sail(5, 0)
     expect(t.sent.at(-1)!.course).toMatchObject({ source: 'plotter', position: { latitude: 55, longitude: 11 } })
@@ -404,5 +405,66 @@ describe('on to the next waypoint', () => {
     const t = await underway()
     await t.go(54.0495)
     expect(t.sk.course.activated.map((a) => a.arrivalCircle)).toEqual([93, 93])
+  })
+})
+
+describe("the pilot's mode is unknown", () => {
+  const says = (t: ReturnType<typeof setup>, source: string, path: string, value: unknown) =>
+    t.course.onDelta({ updates: [{ $source: source, values: [{ path: `steering.autopilot.${path}`, value }] }] } as never)
+
+  it('starts nothing and says why, until the pilot reports', async () => {
+    const t = setup(true, false, null)
+    await t.course.execute(command, t.at())
+    expect(t.sk.course.activated).toEqual([])
+    expect(t.sent.at(-1)).toMatchObject({ pilotModeUnknown: true, command: { result: 'pilot_mode_unknown' } })
+    t.see({ 'steering.autopilot.state': 'standby' })
+    await t.course.tick()
+    expect(t.sent.at(-1)!.pilotModeUnknown).toBe(false)
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+  })
+
+  it('with the setting it starts; a pilot seen in track mode still stops it', async () => {
+    const t = setup(true, false, null, true)
+    expect(t.course.current().pilotModeUnknown).toBe(false)
+    expect(await t.course.start(R1, false, 0, false)).toBe('started')
+    await t.course.stop()
+    t.see({ 'steering.autopilot.state': 'route' })
+    expect(await t.course.start(R1, false, 0, false)).toBe('pilot_in_track_mode')
+  })
+
+  it('a word it does not know, or none any more, is unknown', async () => {
+    for (const word of ['alarm', '', null]) {
+      const t = setup()
+      t.see({ 'steering.autopilot.state': word })
+      expect(t.course.current().pilotModeUnknown).toBe(true)
+    }
+    const t = setup(true, false, null)
+    says(t, 'pypilot', 'state', 'enabled') // pypilot: on; what it does is its mode
+    expect(t.course.current().pilotModeUnknown).toBe(true)
+    says(t, 'pypilot', 'mode', 'compass')
+    expect(t.course.current().pilotModeUnknown).toBe(false)
+    says(t, 'other', 'state', 'enabled')
+    expect(t.course.current().pilotModeUnknown).toBe(true)
+  })
+
+  it('leaving waits for a pilot switched on outside the harbour', async () => {
+    const t = setup(true, false, null)
+    t.store.state.destination = bound()
+    await t.sail(310, 0)
+    await t.sail(200, 3)
+    expect(t.sk.course.activated).toEqual([])
+    t.see({ 'steering.autopilot.state': 'standby' })
+    await t.sail(5, 3)
+    expect(t.sk.course.activated).toHaveLength(1)
+  })
+
+  it('a running course stays on its waypoint, and can be stopped', async () => {
+    const t = setup()
+    t.see({ 'navigation.position': { latitude: 54.02, longitude: 10 } })
+    await t.course.start(R1, false, null, false)
+    t.see({ 'steering.autopilot.state': null })
+    await t.sail(30, 3, 54.055)
+    expect(t.sk.course.info.activeRoute.pointIndex).toBe(1)
+    expect(await t.course.stop()).toBe('stopped')
   })
 })

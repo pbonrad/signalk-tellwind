@@ -20,13 +20,14 @@ const REPORT_EVERY = 60_000
 const REPORT_RETRY = 15_000
 
 export type CommandResult =
-  | 'started' | 'stopped' | 'disabled' | 'expired' | 'no_position' | 'not_near' | 'pilot_in_track_mode' | 'plotter_course'
+  | 'started' | 'stopped' | 'disabled' | 'expired' | 'no_position' | 'not_near' | 'pilot_in_track_mode' | 'pilot_mode_unknown' | 'plotter_course'
   | 'other_course' | 'unknown_route' | 'failed'
 
 /** As in openapi/ingest.yaml (BoatCourseReport without boatId). */
 export interface CourseReport {
   control: boolean
   pilotInTrackMode: boolean
+  pilotModeUnknown: boolean
   course: {
     source: 'signalk' | 'plotter'
     routeId: string | null
@@ -45,6 +46,9 @@ const POSITION = 'navigation.position'
 const SOG = 'navigation.speedOverGround'
 const PLOTTER = ['navigation.courseRhumbline.nextPoint.position', 'navigation.courseGreatCircle.nextPoint.position']
 const PILOT = ['steering.autopilot.state', 'steering.autopilot.mode']
+/** Words for the pilot steering along the course, and for its other modes; with any other word its mode is unknown. */
+const TRACK = ['route', 'track', 'nav', 'navigation']
+const NO_TRACK = ['standby', 'off', 'disabled', 'manual', 'auto', 'compass', 'heading', 'nodrift', 'gps', 'wind', 'vane', 'true wind', 'depthcontour', 'directcontrol']
 const DISTANCE = 'navigation.course.calcValues.distance'
 const TIME_TO_GO = 'navigation.course.calcValues.timeToGo'
 /** Many a second: one of them will do. */
@@ -74,6 +78,8 @@ export interface CourseOptions {
   control: boolean
   /** The setting on the boat: move on to the next waypoint in Track mode too. */
   advanceInTrackMode: boolean
+  /** The setting on the boat: no pilot, or one that does not tell its mode. */
+  ignoreUnknownPilot: boolean
   /** Monotonic ms. */
   now: () => number
   /** Sends a report; false when it did not arrive. */
@@ -153,7 +159,25 @@ export class Course {
 
   /** The last state known counts, however old: when in doubt nothing is changed. */
   private get pilotInTrackMode(): boolean {
-    return PILOT.some((p) => [...this.statesOf(p).values()].some((s) => ['route', 'track', 'nav'].includes(String(s.value ?? '').toLowerCase())))
+    return [...this.pilotWords.values()].some((words) => words.some((w) => TRACK.includes(w)))
+  }
+
+  /** What each source says of the pilot, in the words it used last. */
+  private get pilotWords(): Map<string, string[]> {
+    const by = new Map<string, string[]>()
+    for (const p of PILOT) {
+      for (const [source, { value }] of this.statesOf(p)) {
+        if (typeof value === 'string' && value) by.set(source, [...(by.get(source) ?? []), value.toLowerCase()])
+      }
+    }
+    return by
+  }
+
+  /** Nobody says what the pilot does, or somebody says it in unknown words: it may be in track mode. */
+  private get pilotModeUnknown(): boolean {
+    if (this.o.ignoreUnknownPilot) return false
+    const said = [...this.pilotWords.values()]
+    return said.length === 0 || said.some((words) => !words.some((w) => TRACK.includes(w) || NO_TRACK.includes(w)))
   }
 
   /**
@@ -208,7 +232,8 @@ export class Course {
     }
     if (this.underwaySince !== null && now - this.underwaySince >= UNDERWAY_FOR) {
       this.sailed = true
-      if (this.moored) {
+      // the pilot is often switched on only outside the harbour: until its mode is known, leaving waits
+      if (this.moored && !(this.o.control && this.pilotModeUnknown)) {
         this.moored = false // one try, whatever comes of it: later the button is the way
         await this.leave()
       }
@@ -248,7 +273,7 @@ export class Course {
     const from = route.pointIndex
     // also while it may not move on: the closest it came to the waypoint counts afterwards
     const to = this.advance.next(key, points, from, isPosition(start) ? start : null, position, fix.at)
-    if (to === from || this.plotterCourse || (this.pilotInTrackMode && !this.o.advanceInTrackMode)) return
+    if (to === from || this.plotterCourse || this.pilotModeUnknown || (this.pilotInTrackMode && !this.o.advanceInTrackMode)) return
     const point = this.info?.nextPoint?.position
     const result = await this.act(async () => {
       // meanwhile stopped, changed, or moved on by someone on board
@@ -295,6 +320,7 @@ export class Course {
       const position = this.position
       if (!position) return 'no_position'
       if (this.pilotInTrackMode) return 'pilot_in_track_mode'
+      if (this.pilotModeUnknown) return 'pilot_mode_unknown'
       if (this.plotterCourse) return 'plotter_course'
       if (this.info?.nextPoint) {
         if (this.followed === routeId && !!this.info.activeRoute?.reverse === reverse) return this.started()
@@ -377,7 +403,7 @@ export class Course {
 
   /** The course as it is now. */
   current(): CourseReport {
-    const base = { control: this.o.control, pilotInTrackMode: this.pilotInTrackMode, command: this.result }
+    const base = { control: this.o.control, pilotInTrackMode: this.pilotInTrackMode, pilotModeUnknown: this.pilotModeUnknown, command: this.result }
     const next = this.info?.nextPoint
     if (!next) {
       // Signal K may be set to ignore the plotter's course

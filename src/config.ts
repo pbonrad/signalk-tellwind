@@ -15,6 +15,7 @@ export interface PluginConfig {
   shareRoutes: boolean
   courseControl: boolean
   advanceInTrackMode: boolean
+  ignoreUnknownPilot: boolean
 }
 
 export const DEFAULTS = {
@@ -27,6 +28,7 @@ export const DEFAULTS = {
   shareRoutes: true,
   courseControl: false,
   advanceInTrackMode: false,
+  ignoreUnknownPilot: false,
 } as const
 
 export const PLUGIN_DESCRIPTION =
@@ -151,6 +153,15 @@ export const schema = {
         'somebody on board selects the next one or takes the pilot out of Track mode. Try it with someone at the helm. Default off.',
       default: DEFAULTS.advanceInTrackMode,
     },
+    ignoreUnknownPilot: {
+      type: 'boolean',
+      title: "Start courses although the pilot's mode is unknown",
+      description:
+        'Only for boats without an autopilot, or whose pilot does not report its mode to Signal K (steering.autopilot.state ' +
+        'in the Data Browser). The plugin then cannot see Track mode: a pilot in Track mode may turn the boat when a course ' +
+        'starts or moves on to the next waypoint. Off: no course is started or moved on until the mode is known. Default off.',
+      default: DEFAULTS.ignoreUnknownPilot,
+    },
   },
 } as const
 
@@ -214,6 +225,7 @@ export function parseConfig(raw: unknown): ParsedConfig {
       shareRoutes: typeof r.shareRoutes === 'boolean' ? r.shareRoutes : DEFAULTS.shareRoutes,
       courseControl: r.courseControl === true,
       advanceInTrackMode: r.advanceInTrackMode === true,
+      ignoreUnknownPilot: r.ignoreUnknownPilot === true,
     },
     errors,
     warnings,

@@ -108,6 +108,9 @@ With Tellwind 0.26.0 or newer (older servers are left alone):
   Freeboard-SK's own setting to move on automatically off, or both may do it. Courses started on board are not
   moved on.
 
+- **Pilot's mode:** while Signal K does not know it (`steering.autopilot.state`), no course is started or moved on.
+  Without an autopilot, switch on the setting for that.
+
 The plugin **never switches an autopilot on**, never replaces or stops a course set on a chart plotter,
 and changes nothing while the pilot is in Track (route) mode, unless you allow it to move on to the next waypoint there. But a pilot you set to Track yourself
 follows the active course, so check the route on the chart first. Not for navigation. Before you use Track mode, read
@@ -183,6 +186,7 @@ queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
 | Compress uploads (gzip) | on | Turn off only if your server does not support it. |
 | Share routes with Signal K | on | Routes in Tellwind and Signal K are kept the same, both ways. |
 | Let Tellwind start a course on the instruments | **off** | See *Routes and course*. |
+| Start courses although the pilot's mode is unknown | **off** | Only for boats without an autopilot, or whose pilot does not report its mode to Signal K. The plugin then can't see Track mode. |
 | Move on to the next waypoint also while the pilot is in Track mode | **off** | The pilot may turn the boat without asking. Try it with someone at the helm. |
 
 The boat is identified by its Signal K vessel id (*Server → Settings → Vessel*: UUID or MMSI).

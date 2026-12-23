@@ -630,11 +630,14 @@ components:
         outcome: { type: string, enum: [added, updated, unchanged, deleted] }
     BoatCourseReport:
       type: object
-      required: [boatId, control, pilotInTrackMode, course, command]
+      required: [boatId, control, pilotInTrackMode, pilotModeUnknown, course, command]
       properties:
         boatId: { type: string, minLength: 1 }
         control: { type: boolean, description: Tellwind may start a course (the plugin's setting on the boat). }
         pilotInTrackMode: { type: boolean }
+        pilotModeUnknown:
+          type: boolean
+          description: Signal K does not know the pilot's mode, so it could be in Track mode; no course is started or moved on (unless allowed on the boat).
         course:
           oneOf:
             - type: 'null'
@@ -670,7 +673,7 @@ components:
         id: { type: string }
         result:
           type: string
-          enum: [started, stopped, disabled, expired, no_position, not_near, pilot_in_track_mode, plotter_course, other_course, unknown_route, failed]
+          enum: [started, stopped, disabled, expired, no_position, not_near, pilot_in_track_mode, pilot_mode_unknown, plotter_course, other_course, unknown_route, failed]
     IngestResponse:
       type: object
       required: [accepted, duplicates]

@@ -38,6 +38,7 @@ describe('plugin metadata', () => {
       'shareRoutes',
       'courseControl',
       'advanceInTrackMode',
+      'ignoreUnknownPilot',
     ])
   })
 
@@ -214,6 +215,7 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
     const p2 = createPlugin(fake.app, { intervalMs: 60_000, align: false })
     p2.start(config(), () => {})
     await until(() => mock.records.size === left)
+    await until(() => queueFiles().length === 0) // deleted a moment after the server has them
     await p2.stop()
     expect(queueFiles()).toEqual([])
   })

@@ -174,7 +174,8 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 - Queue lives under `app.getDataDirPath()`, never in the package directory.
 - **Never log or put the API key in status messages or errors.**
 - **Course:** never engage a pilot; never replace or stop a plotter's course; start and stop nothing while the pilot is in
-  Track mode, and move on to the next waypoint there only with `advanceInTrackMode` (off by default); only with `courseControl` (off by default). A route is deleted in Tellwind only on an explicit delete delta (`null`).
+  Track mode, and move on to the next waypoint there only with `advanceInTrackMode` (off by default); an unknown pilot mode counts as
+  "may be in Track mode" (no start, no moving on) unless `ignoreUnknownPilot`; only with `courseControl` (off by default). A route is deleted in Tellwind only on an explicit delete delta (`null`).
 - Signal K's resource and course APIs are feature-detected: older servers keep logging.
 - `start()` subscribes and starts timers; `stop()` must unsubscribe, clear all timers,
   and abort in-flight requests.
@@ -190,7 +191,7 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 
 ## Settings
 serverUrl, apiKey, intervalMinutes (5), batteryIds ([]), stalenessSeconds (60),
-batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false), advanceInTrackMode (false).
+batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false), advanceInTrackMode (false), ignoreUnknownPilot (false).
 
 ## Process
 Phased: 0 scaffold → 1 sampler → 2 queue → 3 uploader + mock server → 4 wiring/lifecycle →

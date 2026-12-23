@@ -80,6 +80,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       store,
       control: config.courseControl,
       advanceInTrackMode: config.advanceInTrackMode,
+      ignoreUnknownPilot: config.ignoreUnknownPilot,
       now: monoNow,
       send: async (report) => {
         try {
