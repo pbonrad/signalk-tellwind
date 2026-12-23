@@ -63,4 +63,6 @@ jobs:
         with:
           name: dist
           path: dist/
+      # what the plugin needs at run time, as Signal K's Appstore installs it
+      - run: npm ci --omit=dev --ignore-scripts
       - run: node scripts/smoke-node18.cjs
