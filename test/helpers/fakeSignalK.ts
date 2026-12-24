@@ -5,6 +5,8 @@ import { createFakeApp } from './fakeApp'
 export function createFakeSignalK() {
   const others: Record<string, any> = {}
   const course = { info: { activeRoute: null, nextPoint: null } as any, activated: [] as any[], cleared: 0 }
+  /** What newer servers keep whatever the course is. */
+  const kept = () => ('autoAdvance' in course.info ? { autoAdvance: course.info.autoAdvance } : {})
   const messages: any[] = []
   let provider: any = null
   let position = { latitude: 54, longitude: 10 }
@@ -36,13 +38,14 @@ export function createFakeSignalK() {
       const at = line[dest.reverse ? line.length - 1 - dest.pointIndex : dest.pointIndex]
       course.activated.push(dest)
       course.info = {
+        ...kept(),
         activeRoute: { href: dest.href, reverse: dest.reverse, pointIndex: dest.pointIndex, pointTotal: line.length, name: '' },
         nextPoint: { type: 'RoutePoint', position: { latitude: at[1], longitude: at[0] }, name: 'WP' },
       }
     },
     clearDestination: async () => {
       course.cleared++
-      course.info = { activeRoute: null, nextPoint: null }
+      course.info = { ...kept(), activeRoute: null, nextPoint: null }
     },
   })
   return {

@@ -14,7 +14,7 @@ export interface PluginConfig {
   gzip: boolean
   shareRoutes: boolean
   courseControl: boolean
-  advanceInTrackMode: boolean
+  advanceWaypoints: boolean
   ignoreUnknownPilot: boolean
 }
 
@@ -27,7 +27,7 @@ export const DEFAULTS = {
   gzip: true,
   shareRoutes: true,
   courseControl: false,
-  advanceInTrackMode: false,
+  advanceWaypoints: false,
   ignoreUnknownPilot: false,
 } as const
 
@@ -140,18 +140,18 @@ export const schema = {
         'With a destination set in Tellwind, its route becomes the active course in Signal K when the boat leaves, or ' +
         'when somebody presses "Send to instruments" in Tellwind, also from ashore. Other plugins (signalk-to-nmea2000) ' +
         'pass the course on to your plotter and autopilot. The plugin never engages the pilot, never replaces a course ' +
-        'set on the plotter, and changes nothing while the pilot is in Track mode. Tellwind is not for navigation: ' +
+        'set on the plotter, and starts or stops nothing while the pilot is in Track mode. Tellwind is not for navigation: ' +
         'check every route on the chart. Needs "Share routes with Signal K". Default off.',
       default: DEFAULTS.courseControl,
     },
-    advanceInTrackMode: {
+    advanceWaypoints: {
       type: 'boolean',
-      title: 'Move on to the next waypoint also while the pilot is in Track mode',
+      title: 'Move on to the next waypoint automatically',
       description:
-        'A course started by Tellwind moves on when a waypoint is reached, passed or missed. In Track mode the pilot may ' +
-        'then turn the boat to the next leg without asking. Off: in Track mode the course stays on its waypoint until ' +
-        'somebody on board selects the next one or takes the pilot out of Track mode. Try it with someone at the helm. Default off.',
-      default: DEFAULTS.advanceInTrackMode,
+        'A course started by Tellwind moves on when a waypoint is reached, passed or missed, whatever mode the pilot is in. ' +
+        'In Track mode the pilot may then turn the boat, and not every pilot asks first: try it with someone at the helm. ' +
+        'Off: the course stays on its waypoint until somebody on board selects the next one. Default off.',
+      default: DEFAULTS.advanceWaypoints,
     },
     ignoreUnknownPilot: {
       type: 'boolean',
@@ -159,7 +159,7 @@ export const schema = {
       description:
         'Only for boats without an autopilot, or whose pilot does not report its mode to Signal K (steering.autopilot.state ' +
         'in the Data Browser). The plugin then cannot see Track mode: a pilot in Track mode may turn the boat when a course ' +
-        'starts or moves on to the next waypoint. Off: no course is started or moved on until the mode is known. Default off.',
+        'starts. Off: no course is started until the mode is known. Default off.',
       default: DEFAULTS.ignoreUnknownPilot,
     },
   },
@@ -168,6 +168,21 @@ export const schema = {
 export const uiSchema = {
   apiKey: { 'ui:widget': 'password' },
 }
+
+/** Where Signal K moves routes on itself (`autoAdvance`): that setting is locked and says why (owner's decision). */
+export const schemaServerMovesOn = {
+  ...schema,
+  properties: {
+    ...schema.properties,
+    advanceWaypoints: {
+      ...schema.properties.advanceWaypoints,
+      description:
+        'Not needed: this Signal K server moves routes on to the next waypoint itself (its setting autoAdvance), whatever mode ' +
+        'the pilot is in. In Track mode the pilot may then turn the boat, and not every pilot asks first.',
+    },
+  },
+}
+export const uiSchemaServerMovesOn = { ...uiSchema, advanceWaypoints: { 'ui:disabled': true } }
 
 export interface ParsedConfig {
   config: PluginConfig
@@ -224,7 +239,8 @@ export function parseConfig(raw: unknown): ParsedConfig {
       gzip: typeof r.gzip === 'boolean' ? r.gzip : DEFAULTS.gzip,
       shareRoutes: typeof r.shareRoutes === 'boolean' ? r.shareRoutes : DEFAULTS.shareRoutes,
       courseControl: r.courseControl === true,
-      advanceInTrackMode: r.advanceInTrackMode === true,
+      // up to 0.6.0: a setting for Track mode only
+      advanceWaypoints: (r.advanceWaypoints ?? r.advanceInTrackMode) === true,
       ignoreUnknownPilot: r.ignoreUnknownPilot === true,
     },
     errors,

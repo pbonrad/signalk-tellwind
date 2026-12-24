@@ -225,6 +225,19 @@ describe('older parties', () => {
     expect(sk.logs.join()).not.toContain(KEY)
   })
 
+  it('a Signal K that moves routes on itself locks the setting for it, without a restart', async () => {
+    const ui = () => (plugin.uiSchema as () => Record<string, unknown>)().advanceWaypoints
+    const text = () => (plugin.schema as () => any)().properties.advanceWaypoints.description
+    sk.course.info.autoAdvance = 'either'
+    start()
+    await until(() => ui() !== undefined)
+    expect(ui()).toEqual({ 'ui:disabled': true })
+    expect(text()).toMatch(/^Not needed/)
+    sk.course.info.autoAdvance = 'off'
+    await until(() => ui() === undefined)
+    expect(text()).not.toMatch(/^Not needed/)
+  })
+
   it('an older server (404) ends it', async () => {
     const real = globalThis.fetch
     let asked = 0

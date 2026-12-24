@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
 import { BoatClient } from './client'
 import { ClockGate, loadBuildFloor } from './clock'
-import { parseConfig, PLUGIN_DESCRIPTION, schema, uiSchema, type PluginConfig } from './config'
+import { parseConfig, PLUGIN_DESCRIPTION, schema, schemaServerMovesOn, uiSchema, uiSchemaServerMovesOn, type PluginConfig } from './config'
 import { Course, COURSE_NUMBERS, COURSE_STATES } from './course'
 import { FileQueue } from './queue'
 import { RouteShare } from './routes'
@@ -67,6 +67,8 @@ interface Run {
  */
 export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugin {
   let run: Run | null = null
+  /** Signal K moves routes on itself: the setting for it is locked (Signal K asks for the schema each time it shows the settings). */
+  let serverMovesOn = false
 
   /**
    * The connection the server can ask through. `share`: routes and the course (contract 2.3); searches for tracks (2.4)
@@ -93,7 +95,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       app,
       store,
       control: config.courseControl,
-      advanceInTrackMode: config.advanceInTrackMode,
+      advanceWaypoints: config.advanceWaypoints,
       ignoreUnknownPilot: config.ignoreUnknownPilot,
       now: monoNow,
       send: async (report) => {
@@ -130,7 +132,10 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       course
         .tick()
         .catch((err: unknown) => log(`course: ${errMessage(err)}`))
-        .finally(() => (ticking = false))
+        .finally(() => {
+          ticking = false
+          serverMovesOn = course.serverMovesOn
+        })
     }, hooks.courseMs ?? 1000)
     timer.unref?.()
     sync.start()
@@ -147,8 +152,8 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
     id: PLUGIN_ID,
     name: PLUGIN_NAME,
     description: PLUGIN_DESCRIPTION,
-    schema: () => schema,
-    uiSchema: () => uiSchema,
+    schema: () => (serverMovesOn ? schemaServerMovesOn : schema),
+    uiSchema: () => (serverMovesOn ? uiSchemaServerMovesOn : uiSchema),
 
     start(rawConfig: object) {
       const { config, errors, warnings } = parseConfig(rawConfig)

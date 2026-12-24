@@ -15,7 +15,7 @@ const route = (id: string, over: Partial<StoredRoute> = {}): StoredRoute => ({
 })
 const validReport = validator('BoatCourseReport')
 
-function setup(control = true, advanceInTrackMode = false, pilot: string | null = 'standby', ignoreUnknownPilot = false) {
+function setup(control = true, advanceWaypoints = false, pilot: string | null = 'standby', ignoreUnknownPilot = false) {
   const sk = createFakeSignalK()
   const store = new Store(path.join(sk.dataDir, 'routes.json'))
   store.state.routes = { [R1]: route(R1), [R2]: route(R2, { coordinates: [[10, 54], [10.1, 54], [10.2, 54]] }) }
@@ -23,7 +23,7 @@ function setup(control = true, advanceInTrackMode = false, pilot: string | null 
   let online = true
   const sent: CourseReport[] = []
   const course: Course = new Course({
-    app: sk.app, store, control, advanceInTrackMode, ignoreUnknownPilot, now: () => now,
+    app: sk.app, store, control, advanceWaypoints, ignoreUnknownPilot, now: () => now,
     send: async (r) => {
       expect(validReport({ boatId: 'urn:b', ...r })).toBeNull()
       if (online) sent.push(structuredClone(r))
@@ -313,8 +313,8 @@ describe('the numbers to the next waypoint', () => {
 
 describe('on to the next waypoint', () => {
   /** Under way on R1 (north along 10° E: 54, 54.05, 54.2), steering for the second waypoint. */
-  const underway = async (over: { track?: boolean } = {}) => {
-    const t = setup(true, over.track)
+  const underway = async (advance = true) => {
+    const t = setup(true, advance)
     t.see({ 'navigation.position': { latitude: 54.02, longitude: 10 } })
     expect(await t.course.start(R1, false, null, false)).toBe('started')
     const go = async (latitude: number, longitude = 10, fixes = 4) => {
@@ -347,21 +347,20 @@ describe('on to the next waypoint', () => {
     expect(t.index()).toBe(1)
   })
 
-  it('stays put in Track mode without the setting, and catches up after it', async () => {
-    const t = await underway()
-    t.see({ 'steering.autopilot.state': 'route' })
-    await t.go(54.055)
-    expect(t.index()).toBe(1)
-    t.see({ 'steering.autopilot.state': 'standby' })
-    await t.go(54.056)
-    expect(t.index()).toBe(2)
+  it('whatever mode the pilot is in, or when it is unknown', async () => {
+    for (const mode of ['route', 'wind', null]) {
+      const t = await underway()
+      t.see({ 'steering.autopilot.state': mode })
+      await t.go(54.055)
+      expect(t.index()).toBe(2)
+    }
   })
 
-  it('in Track mode with the setting', async () => {
-    const t = await underway({ track: true })
-    t.see({ 'steering.autopilot.state': 'route' })
+  it('not without the setting', async () => {
+    const t = await underway(false)
+    await t.go(54.0495)
     await t.go(54.055)
-    expect(t.index()).toBe(2)
+    expect(t.index()).toBe(1)
   })
 
   it("leaves courses alone that Tellwind did not start, the plotter's, and servers that move on themselves", async () => {
@@ -380,6 +379,13 @@ describe('on to the next waypoint', () => {
     await board.go(54, 10.1)
     expect(board.index()).toBe(1)
     expect(board.store.state.following).toBeNull()
+  })
+
+  it('where Signal K was told not to move on itself', async () => {
+    const t = await underway()
+    t.sk.course.info.autoAdvance = 'off'
+    await t.go(54.055)
+    expect(t.index()).toBe(2)
   })
 
   it('a plotter that still repeats the waypoint just left is no other course', async () => {
@@ -468,13 +474,11 @@ describe("the pilot's mode is unknown", () => {
     expect(t.sk.course.activated).toHaveLength(1)
   })
 
-  it('a running course stays on its waypoint, and can be stopped', async () => {
+  it('a running course can be stopped', async () => {
     const t = setup()
     t.see({ 'navigation.position': { latitude: 54.02, longitude: 10 } })
     await t.course.start(R1, false, null, false)
     t.see({ 'steering.autopilot.state': null })
-    await t.sail(30, 3, 54.055)
-    expect(t.sk.course.info.activeRoute.pointIndex).toBe(1)
     expect(await t.course.stop()).toBe('stopped')
   })
 })

@@ -37,7 +37,7 @@ describe('plugin metadata', () => {
       'gzip',
       'shareRoutes',
       'courseControl',
-      'advanceInTrackMode',
+      'advanceWaypoints',
       'ignoreUnknownPilot',
     ])
   })
@@ -83,6 +83,13 @@ describe('parseConfig', () => {
     expect(config.stalenessSeconds).toBe(30)
     expect(config.batteryIds).toEqual(['house', 'starter'])
     expect(config.gzip).toBe(true)
+  })
+
+  it('takes over the setting for Track mode of older versions', () => {
+    const advance = (over: object) => parseConfig({ serverUrl: 'https://x.test', apiKey: 'k', ...over }).config.advanceWaypoints
+    expect(advance({ advanceInTrackMode: true })).toBe(true)
+    expect(advance({ advanceInTrackMode: true, advanceWaypoints: false })).toBe(false)
+    expect(advance({ advanceInTrackMode: false })).toBe(false)
   })
 
   it('rejects invalid URLs and warns on http', () => {

@@ -82,8 +82,8 @@ export interface CourseOptions {
   store: Store
   /** The setting on the boat: without it the course is only reported. */
   control: boolean
-  /** The setting on the boat: move on to the next waypoint in Track mode too. */
-  advanceInTrackMode: boolean
+  /** The setting on the boat: move on to the next waypoint, whatever the pilot does. */
+  advanceWaypoints: boolean
   /** The setting on the boat: no pilot, or one that does not tell its mode. */
   ignoreUnknownPilot: boolean
   /** Monotonic ms. */
@@ -97,7 +97,7 @@ export interface CourseOptions {
 
 /**
  * Signal K's course: reports it to the server and, when switched on, starts and stops it. Never engages a pilot, never
- * replaces a course of the plotter, and changes nothing while the pilot is in track mode: the boat would turn.
+ * replaces a course of the plotter, and starts or stops nothing while the pilot is in track mode: the boat would turn.
  */
 export class Course {
   private readonly latest = new Map<string, { value: unknown; at: number }>()
@@ -187,6 +187,12 @@ export class Course {
     return said.length === 0 || said.some((words) => !words.some((w) => TRACK.includes(w) || NO_TRACK.includes(w)))
   }
 
+  /** Newer Signal K servers move a route on by themselves, whatever the pilot does, unless told not to (`autoAdvance`). */
+  get serverMovesOn(): boolean {
+    const mode = (this.info as { autoAdvance?: unknown } | null)?.autoAdvance
+    return mode !== undefined && mode !== 'off'
+  }
+
   /**
    * The plotter follows a course of its own. It sends its next waypoint while it does, but also while it follows ours:
    * then both are the same point.
@@ -248,15 +254,15 @@ export class Course {
   }
 
   /**
-   * On to the next waypoint, for a course started by Tellwind. Later Signal K servers do it themselves (`autoAdvance`).
-   * In Track mode only with the setting: the boat may turn.
+   * On to the next waypoint, for a course started by Tellwind: only with the setting, as a pilot in Track mode may turn
+   * the boat, and not where Signal K does it itself.
    */
   private async moveOn(): Promise<void> {
     const route = this.info?.activeRoute
     const fix = this.latest.get(POSITION)
     const position = this.position
     const { state } = this.o.store
-    if (!this.o.control || !route || !fix || !position || !state.following || 'autoAdvance' in this.info!) return
+    if (!this.o.control || !this.o.advanceWaypoints || !route || !fix || !position || !state.following || this.serverMovesOn) return
     if (state.following !== this.followedKey) {
       state.following = null // somebody chose another route
       await this.o.store.save()
@@ -278,14 +284,13 @@ export class Course {
     if (points.length !== route.pointTotal) return
     const start = this.info?.previousPoint?.position
     const from = route.pointIndex
-    // also while it may not move on: the closest it came to the waypoint counts afterwards
+    // also while the plotter has a course: the closest it came to the waypoint counts afterwards
     const to = this.advance.next(key, points, from, isPosition(start) ? start : null, position, fix.at)
-    if (to === from || this.plotterCourse || this.pilotModeUnknown || (this.pilotInTrackMode && !this.o.advanceInTrackMode)) return
+    if (to === from || this.plotterCourse) return
     const point = this.info?.nextPoint?.position
     const result = await this.act(async () => {
       // meanwhile stopped, changed, or moved on by someone on board
       if (this.followedKey !== key || this.info?.activeRoute?.pointIndex !== from) return 'other_course'
-      if (this.pilotInTrackMode && !this.o.advanceInTrackMode) return 'pilot_in_track_mode'
       await this.o.app.activateRoute({ href: route.href, reverse: !!route.reverse, pointIndex: to, arrivalCircle: circleAt(points, to) })
       this.left = isPosition(point) ? point : null
       await this.readCourse()
