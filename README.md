@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/signalk-tellwind)](https://www.npmjs.com/package/signalk-tellwind)
 [![License](https://img.shields.io/github/license/pbonrad/signalk-tellwind)](LICENSE)
 
-The boat side of **[Tellwind: follow the boat](https://github.com/pbonrad/tellwind-server)**, a
+The boat side of **[Tellwind: follow the boat](https://pbonrad.github.io/tellwind-server/)**, a
 live dashboard and logbook for your boat on your own server. This [Signal K](https://signalk.org)
 plugin records your boat's position, speed, wind, depth, heel and batteries and uploads them to
 your Tellwind server. The server turns them into a live dashboard, automatic tracks, trips, and
@@ -115,7 +115,7 @@ With Tellwind 0.26.0 or newer (older servers are left alone):
 The plugin **never switches an autopilot on**, never replaces or stops a course set on a chart plotter,
 and starts or stops nothing while the pilot is in Track (route) mode. But a pilot you set to Track yourself
 follows the active course, so check the route on the chart first. Not for navigation. Before you use Track mode, read
-[Tellwind and your autopilot](https://github.com/pbonrad/tellwind-server/blob/main/docs/autopilot.md).
+[Tellwind and your autopilot](https://pbonrad.github.io/tellwind-server/autopilot/).
 
 To send the course to a plotter on NMEA 2000, also install `signalk-to-nmea2000` and switch on its
 course messages; see
@@ -128,6 +128,8 @@ plugin sends the boat's own positions for the times Tellwind has no data for, an
 Nothing is sent without being asked for, and nothing in Signal K changes. There is nothing to switch on.
 
 ## Getting started
+
+[What you need](https://pbonrad.github.io/tellwind-server/on-board/), on board and ashore, on one page. Then:
 
 1. **A Tellwind server.** The plugin uploads to a server you run yourself, on a small VPS or a
    home server with Docker. Set it up with the
