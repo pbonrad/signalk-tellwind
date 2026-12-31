@@ -155,7 +155,8 @@ describe('plugin end-to-end (fake Signal K + mock server)', () => {
 
     await until(() => queueFiles().length >= 3)
     expect(mock.records.size).toBe(0)
-    expect(fake.lastStatus()).toMatch(/Upload failing: HTTP 503/)
+    // The first upload may still be under way when the third record is queued.
+    await until(() => /Upload failing: HTTP 503/.test(fake.lastStatus() ?? ''))
     expect(fake.lastStatus()).toMatch(/records waiting/)
 
     mock.setMode('ok')
