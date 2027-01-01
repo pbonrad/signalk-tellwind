@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Tellwind Ingest API
-  version: 2.4.0
+  version: 2.4.1
   summary: Upload endpoint for the Tellwind Logger Signal K plugin.
   description: |
     The boat-side plugin (Tellwind Logger, `signalk-tellwind`) summarises selected
-    Signal K values over a fixed interval (default 5 minutes) into one record, queues
-    it locally, and uploads queued records in batches whenever the server is reachable.
+    Signal K values over an interval (default 5 minutes, one minute while the boat is
+    under way; it may change from record to record) into one record, queues it locally,
+    and uploads queued records in batches whenever the server is reachable.
 
     ## Records (schemaVersion 2)
     The plugin reads the latest value of every path once per second. A second counts
@@ -479,14 +480,16 @@ components:
             UTC end of the interval, ISO 8601 with milliseconds, aligned to the interval
             (e.g. 10:05:00.000Z). Unique per boatId. Exception: the plugin's short first
             record after a start (about 15 s, uploaded at once so a new setup shows whether
-            it works) ends at the current whole second (e.g. 10:02:32.000Z).
+            it works) ends at the current whole second (e.g. 10:02:32.000Z). Under way a
+            record ends at every whole minute.
         intervalSeconds:
           type: integer
           minimum: 1
           description: |
             Interval length; the record covers `(ts − intervalSeconds, ts]`. Shorter than
             the configured interval for the records after a start (the time since the start
-            or since the record before).
+            or since the record before), and under way: 60, or more for the one in which the
+            boat left.
         samples:
           type: integer
           minimum: 0

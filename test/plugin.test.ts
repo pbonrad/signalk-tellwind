@@ -30,6 +30,7 @@ describe('plugin metadata', () => {
       'serverUrl',
       'apiKey',
       'intervalMinutes',
+      'minuteUnderWay',
       'batteryIds',
       'stalenessSeconds',
       'batchSize',
@@ -83,6 +84,12 @@ describe('parseConfig', () => {
     expect(config.stalenessSeconds).toBe(30)
     expect(config.batteryIds).toEqual(['house', 'starter'])
     expect(config.gzip).toBe(true)
+  })
+
+  it('a record per minute under way: on unless switched off, also for settings saved before there was one', () => {
+    const minute = (over: object) => parseConfig({ serverUrl: 'https://x.test', apiKey: 'k', ...over }).config.minuteUnderWay
+    expect(minute({ intervalMinutes: 5 })).toBe(true)
+    expect(minute({ minuteUnderWay: false })).toBe(false)
   })
 
   it('takes over the setting for Track mode of older versions', () => {

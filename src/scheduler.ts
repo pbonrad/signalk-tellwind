@@ -1,5 +1,8 @@
 import type { ClockGate, ClockState } from './clock'
 import type { SampleRecord, Sampler } from './sampler'
+import type { UnderWay } from './underway'
+
+const MINUTE = 60_000
 
 export interface SchedulerDeps {
   sampler: Sampler
@@ -17,6 +20,8 @@ export interface SchedulerDeps {
    * end. Skipped when the next boundary is less than twice this away. 0 = off.
    */
   firstRecordMs?: number
+  /** One record per minute while this says the boat is under way, else one per interval; only with `align`. None: always per interval. */
+  underWay?: UnderWay | undefined
   wallNow?: () => number
   monoNow?: () => number
   onTick?: (result: TickResult) => void
@@ -32,6 +37,9 @@ export type TickResult =
  * record (if the clock gate is open), queue it, and kick the uploader. The
  * interval uses chained setTimeout so wall-clock jumps (NTP/GPS sync) only
  * affect the next delay, never cause a burst of ticks.
+ *
+ * With `underWay` it wakes at every whole minute as well: under way that minute's end is a record's end; lying still the
+ * seconds go on adding up until the interval's. So the record in which the boat leaves is shorter, and no second is lost.
  */
 export class Scheduler {
   private timer: NodeJS.Timeout | null = null
@@ -43,6 +51,8 @@ export class Scheduler {
   /** Wall time the next record's interval starts at: the start, then each record's end (or a discarded interval's). */
   private since = 0
   private first = false
+  /** The boundary of the last wake-up: a timer may fire a little before it, and must not do so twice. */
+  private woken = 0
 
   constructor(private readonly d: SchedulerDeps) {
     this.wallNow = d.wallNow ?? Date.now
@@ -72,7 +82,12 @@ export class Scheduler {
   /** One per-second sample. Never throws. */
   sample(): void {
     try {
-      this.d.sampler.sample(this.monoNow())
+      const now = this.monoNow()
+      this.d.sampler.sample(now)
+      if (this.d.underWay) {
+        const { sog, position } = this.d.sampler.movement(now)
+        this.d.underWay.add(sog, position)
+      }
     } catch {
       // a sampling bug must not stop the timer; the interval just has fewer samples
     }
@@ -86,10 +101,36 @@ export class Scheduler {
     return Math.min(i, Math.max(1, next - now))
   }
 
+  /** Delay until the next wake-up: the interval's end, with `underWay` also the minute's. */
+  private nextWake(now: number): number {
+    if (!this.d.underWay) return this.nextDelay(now)
+    // just before the boundary it was woken for: count from that one
+    const from = this.woken > now && this.woken - now < 1000 ? this.woken : now
+    const minute = Math.floor(from / MINUTE) * MINUTE + MINUTE
+    return Math.max(1, Math.min(minute, from + this.nextDelay(from)) - now)
+  }
+
+  /** At a wake-up: a record, or nothing yet when the boat lies still and the interval goes on. */
+  private async wake(): Promise<void> {
+    if (this.d.underWay) {
+      const end = this.recordTime(this.wallNow())
+      this.woken = end
+      const i = this.d.intervalMs
+      // not `<`: the clock may have been set back
+      const over = Math.floor(end / i) !== Math.floor(this.since / i)
+      if (!this.d.underWay.minute() && !over) return
+    }
+    await this.tick()
+  }
+
   /** Record timestamp (end of the interval): the boundary nearest to `now` when aligned. */
   recordTime(now: number = this.wallNow()): number {
     const i = this.d.intervalMs
-    return this.d.align ? Math.round(now / i) * i : now
+    if (!this.d.align) return now
+    const end = Math.round(now / i) * i
+    if (!this.d.underWay) return end
+    const minute = Math.round(now / MINUTE) * MINUTE
+    return Math.abs(minute - now) < Math.abs(end - now) ? minute : end
   }
 
   /**
@@ -130,15 +171,14 @@ export class Scheduler {
   private schedule(): void {
     if (this.stopped) return
     const firstMs = this.d.firstRecordMs ?? 15_000
-    const regular = this.nextDelay()
-    const early = this.first && firstMs > 0 && regular >= 2 * firstMs
+    const early = this.first && firstMs > 0 && this.nextDelay() >= 2 * firstMs
     this.first = false
     this.timer = setTimeout(() => {
       this.timer = null
-      this.ticking = this.tick(early).then(() => {
+      this.ticking = (early ? this.tick(true).then(() => undefined) : this.wake()).then(() => {
         this.ticking = null
         this.schedule()
       })
-    }, early ? firstMs : regular)
+    }, early ? firstMs : this.nextWake(this.wallNow()))
   }
 }

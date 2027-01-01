@@ -24,7 +24,7 @@ and catches up when a connection is available.
 ## What is recorded
 
 The plugin reads the current value of each path once per second. Every *Interval* minutes it
-stores one record that summarises those seconds:
+stores one record that summarises those seconds, under way every minute:
 
 - **Speeds, depths, heel, pitch, battery values:** average, minimum and maximum.
 - **Headings, course and wind angles:** the average direction and how steady it was
@@ -187,11 +187,12 @@ queued by 0.1.0 are not sent; they are moved to `queue/rejected/`.
 |---|---|---|
 | Server URL | — | Base address of your Tellwind server, e.g. `https://tellwind.example.com`. Must use https. |
 | API key | — | The key for this boat from the Tellwind web app (*Settings* → *Generate API key*). Sent with every upload, never written to logs. |
-| Interval (minutes) | 5 | Length of one record; values are averaged over this time (about 290 records per day at 5). |
+| Interval (minutes) | 5 | Length of one record; values are averaged over this time (about 290 records per day at 5, more under way). |
+| One record per minute under way | on | A more exact track and a livelier dashboard: one record per minute while the boat moves faster than 1 kn, and until it has been still for 10 minutes, so a lock or bridge changes nothing. A day with 8 hours under way makes about 670 records instead of 290. Only with an interval of up to 5 minutes. Needs a Tellwind server with "Waiting" (after 0.43.0): an older one reports "arrived" at every short stop. |
 | Battery IDs | empty | Battery ids as shown under `electrical.batteries` in the Data Browser (e.g. `house`, `starter`, `0`). Empty = every battery found. |
 | Staleness limit (seconds) | 60 | A value not updated within this time stops counting towards the average (e.g. instrument switched off). |
 | Upload batch size | 100 | Max records per upload request. Only matters when catching up. Lower it (25–50) for very weak connections. |
-| Max stored records | 20000 | Limit for records kept while offline (about 70 days at 5 min, up to about 80 MB on disk). The oldest are deleted first. |
+| Max stored records | 20000 | Limit for records kept while offline (about 70 days at 5 min, 14 days of sailing without a stop at one per minute; up to about 80 MB on disk). The oldest are deleted first. |
 | Compress uploads (gzip) | on | Turn off only if your server does not support it. |
 | Share routes with Signal K | on | Routes in Tellwind and Signal K are kept the same, both ways. |
 | Let Tellwind start a course on the instruments | **off** | See *Routes and course*. |
@@ -208,7 +209,7 @@ The plugin status line in *Plugin Config* (and on the dashboard) shows what is h
 | Message | Meaning / what to do |
 |---|---|
 | `Recorded 10:05 UTC · Uploaded 10:05 UTC · 0 records waiting` | All good. |
-| `Running, first record within 30 s` | Just started. A short first record follows about 15 s after the start and is uploaded at once, so after saving the settings you see within seconds whether the server URL and key work (Tellwind shows the boat online). Then records follow at every whole interval (e.g. 10:05). |
+| `Running, first record within 30 s` | Just started. A short first record follows about 15 s after the start and is uploaded at once, so after saving the settings you see within seconds whether the server URL and key work (Tellwind shows the boat online). Then records follow at every whole interval (e.g. 10:05), under way every minute. |
 | `Upload failing: network error (ENOTFOUND) …; retry 10:12 UTC · 12 records waiting` | No connection or server down. Records are kept and sent automatically later. Nothing to do. |
 | `Upload failing: HTTP 404 — check the server URL` | The URL is wrong. |
 | `Server rejected API key (401) — update the key in plugin config` (error) | Uploads are paused. Enter the correct key and save; queued records are sent right away. |
@@ -223,8 +224,8 @@ The plugin status line in *Plugin Config* (and on the dashboard) shows what is h
 1. The plugin subscribes to the paths above and keeps the latest value of each. Once per
    second it adds every fresh value to the running average, minimum and maximum.
 2. About 15 s after it starts it writes a short first record (so a new setup shows at once
-   whether the connection works), then one at every whole interval (10:00, 10:05, …), each
-   covering the time since the one before. Records go to its local queue in
+   whether the connection works), then one at every whole interval (10:00, 10:05, …) and
+   under way at every whole minute, each covering the time since the one before. Records go to its local queue in
    `~/.signalk/plugin-config-data/signalk-tellwind/queue/` (one small JSON file per record,
    written atomically so a power cut cannot corrupt it).
 3. It uploads queued records in batches to `POST {Server URL}/api/v1/ingest` and deletes them

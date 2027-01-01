@@ -81,6 +81,8 @@ export interface Sampler {
   takeRecord(end: Date, monoNowMs: number, intervalSeconds?: number): SampleRecord
   /** Discard the current interval (e.g. no valid clock to stamp it with). */
   reset(): void
+  /** The fresh speed over ground and position, null where there is none (how often a record is made: underway.ts). */
+  movement(monoNowMs: number): { sog: number | null; position: Position | null }
 }
 
 type Accumulator = LinearAccumulator | CircularAccumulator
@@ -203,6 +205,10 @@ export class AggregatingSampler implements Sampler {
     this.lastCalculated = this.calc
     this.reset()
     return record
+  }
+
+  movement(monoNowMs: number): { sog: number | null; position: Position | null } {
+    return { sog: this.freshNumber(SOG_PATH, monoNowMs), position: this.fresh(POSITION_PATH, monoNowMs) as Position | null }
   }
 
   reset(): void {

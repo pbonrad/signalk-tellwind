@@ -7,6 +7,7 @@ export interface PluginConfig {
   serverUrl: string
   apiKey: string
   intervalMinutes: number
+  minuteUnderWay: boolean
   batteryIds: string[]
   stalenessSeconds: number
   batchSize: number
@@ -20,6 +21,7 @@ export interface PluginConfig {
 
 export const DEFAULTS = {
   intervalMinutes: 5,
+  minuteUnderWay: true,
   batteryIds: [] as string[],
   stalenessSeconds: 60,
   batchSize: 100,
@@ -31,13 +33,16 @@ export const DEFAULTS = {
   ignoreUnknownPilot: false,
 } as const
 
+/** With a longer interval there is no record per minute under way: such a boat wants little data, and Tellwind would report it offline each time it stops. */
+export const MINUTE_UP_TO = 5
+
 export const PLUGIN_DESCRIPTION =
   'Boat-side logger for Tellwind (follow the boat). Records navigation, wind, depth, ' +
   'attitude and battery data (average, minimum and maximum every few minutes) and uploads it to your ' +
   'Tellwind server. Works offline and catches up when a connection is available.'
 
 const SCHEMA_DESCRIPTION = [
-  'The plugin reads the values below once per second. Every Interval minutes it stores one record on this device with ' +
+  'The plugin reads the values below once per second. Every Interval minutes (under way every minute) it stores one record on this device with ' +
     'the average, minimum and maximum of each value (directions: average direction and how steady it was), plus the ' +
     'position at the end of the interval. ' +
     'When the server can be reached, stored records are uploaded and then deleted locally. ' +
@@ -73,10 +78,19 @@ export const schema = {
     intervalMinutes: {
       type: 'number',
       title: 'Interval (minutes)',
-      description: 'Length of one record: values are averaged over this time. Default 5 (about 290 records per day).',
+      description: 'Length of one record: values are averaged over this time. Default 5 (about 290 records per day, more under way).',
       default: DEFAULTS.intervalMinutes,
       minimum: 1,
       maximum: 1440,
+    },
+    minuteUnderWay: {
+      type: 'boolean',
+      title: 'One record per minute under way',
+      description:
+        'A more exact track and a livelier dashboard: one record per minute while the boat moves faster than 1 kn, and until it has ' +
+        'been still for 10 minutes. A day with 8 hours under way makes about 670 records instead of 290. ' +
+        'Only with an interval of up to 5 minutes. Default on.',
+      default: DEFAULTS.minuteUnderWay,
     },
     batteryIds: {
       type: 'array',
@@ -113,7 +127,7 @@ export const schema = {
       title: 'Max stored records',
       description:
         'Upper limit for records kept on this device while offline. When it is reached, the oldest records are deleted. ' +
-        'Default 20000 (about 70 days at a 5-minute interval, up to about 80 MB on disk).',
+        'Default 20000 (about 70 days at a 5-minute interval, 14 days of sailing without a stop at one per minute; up to about 80 MB on disk).',
       default: DEFAULTS.maxQueuedRecords,
       minimum: 10,
       maximum: 1000000,
@@ -232,6 +246,7 @@ export function parseConfig(raw: unknown): ParsedConfig {
       serverUrl,
       apiKey,
       intervalMinutes: num(r.intervalMinutes, DEFAULTS.intervalMinutes, 1, 1440),
+      minuteUnderWay: typeof r.minuteUnderWay === 'boolean' ? r.minuteUnderWay : DEFAULTS.minuteUnderWay,
       batteryIds,
       stalenessSeconds: num(r.stalenessSeconds, DEFAULTS.stalenessSeconds, 1, 86400),
       batchSize: Math.floor(num(r.batchSize, DEFAULTS.batchSize, 1, 1000)),

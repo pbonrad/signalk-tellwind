@@ -49,6 +49,7 @@ reply — use it to test idempotent resends.
 | `src/advance.ts` | `Advance`: when a course moves on (reached, passed, missed; 3 fixes in a row must agree; a waypoint selected on board stands until the boat has been there) and the arrival circle given to Signal K. Signal K ≤ 2.38 only raises an alert at a waypoint; newer servers with `autoAdvance` are left to do it |
 | `src/geo.ts` | `joinRoute`: the first waypoint to steer for |
 | `src/scheduler.ts` | interval: sample → enqueue → kick uploader; a short first record 15 s after each start (`firstRecordMs`, owner's wish: saving the settings shows at once whether URL and key work; skipped when the boundary is < 30 s away), stamped with the whole second; every record's `intervalSeconds` = time since the start / the record before (≤ the interval) |
+| `src/underway.ts` | `UnderWay` (owner, 2027-01-01): one record per minute under way (average SOG of a minute above 1 kn, without SOG > 30 m moved), one per interval once still for 10 minutes. Only how often, never what a track is: the server decides that. The scheduler wakes every whole minute and goes on adding to the same record while still, so leaving makes one shorter record. Only with an interval ≤ 5 min (`MINUTE_UP_TO`): the server would report others offline after each stop |
 | `src/status.ts` | `formatStatus()`: one status line or error, never contains the key |
 | `src/plugin.ts` | lifecycle, wiring, status refresh (deduplicated) |
 | `openapi/ingest.yaml` | upload contract (source of truth for the server) |
@@ -194,7 +195,7 @@ GitHub rulesets on main: "no force push or deletion" (never rewrite pushed histo
 - Pin dev dependencies to exact versions at least two weeks old.
 
 ## Settings
-serverUrl, apiKey, intervalMinutes (5), batteryIds ([]), stalenessSeconds (60),
+serverUrl, apiKey, intervalMinutes (5), minuteUnderWay (true, also after an update: owner), batteryIds ([]), stalenessSeconds (60),
 batchSize (100), maxQueuedRecords (20000), gzip (true), shareRoutes (true), courseControl (false), advanceWaypoints (false), ignoreUnknownPilot (false).
 
 ## Process

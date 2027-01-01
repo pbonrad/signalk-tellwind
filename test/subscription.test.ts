@@ -120,6 +120,7 @@ describe('subscribe', () => {
         sample: () => {},
         takeRecord: () => ({ ts: '', intervalSeconds: 1, samples: 0, values: {} }),
         reset: () => {},
+        movement: () => ({ sog: null, position: null }),
       },
     })
     subscribe(app, [], d)

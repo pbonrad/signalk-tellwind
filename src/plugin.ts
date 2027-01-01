@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import type { Plugin, ServerAPI, Unsubscribes } from '@signalk/server-api'
 import { BoatClient } from './client'
 import { ClockGate, loadBuildFloor } from './clock'
-import { parseConfig, PLUGIN_DESCRIPTION, schema, schemaServerMovesOn, uiSchema, uiSchemaServerMovesOn, type PluginConfig } from './config'
+import { MINUTE_UP_TO, parseConfig, PLUGIN_DESCRIPTION, schema, schemaServerMovesOn, uiSchema, uiSchemaServerMovesOn, type PluginConfig } from './config'
 import { Course, COURSE_NUMBERS, COURSE_STATES } from './course'
 import { FileQueue } from './queue'
 import { RouteShare } from './routes'
@@ -14,6 +14,7 @@ import { Store } from './store'
 import { subscribe, subscribePaths } from './subscription'
 import { Sync, TracksOnly } from './sync'
 import { TrackSender } from './tracks'
+import { UnderWay } from './underway'
 import { Uploader } from './uploader'
 import { readVessel, VesselReporter } from './vessel'
 
@@ -176,6 +177,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
       run = current
 
       const intervalMs = hooks.intervalMs ?? config.intervalMinutes * 60_000
+      const everyMinute = config.minuteUnderWay && config.intervalMinutes <= MINUTE_UP_TO && hooks.intervalMs === undefined && hooks.align !== false
       const sampler = new AggregatingSampler({
         stalenessMs: config.stalenessSeconds * 1000,
         batteryIds: config.batteryIds,
@@ -293,6 +295,7 @@ export function createPlugin(app: ServerAPI, hooks: PluginTestHooks = {}): Plugi
             intervalMs,
             ...(hooks.sampleMs !== undefined ? { sampleMs: hooks.sampleMs } : {}),
             align: hooks.align ?? true,
+            underWay: everyMinute ? new UnderWay() : undefined,
             onTick,
           })
           current.scheduler = scheduler
